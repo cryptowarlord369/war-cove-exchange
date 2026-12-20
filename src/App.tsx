@@ -167,7 +167,7 @@ export default function App() {
             error={chartError}
             datasetVersion={datasetVersion}
           />
-          <BottomTables />
+          <BottomTables instrument={activeInstrument} markPrice={activeTicker?.markPrice} />
         </div>
 
         <aside className="right-col">

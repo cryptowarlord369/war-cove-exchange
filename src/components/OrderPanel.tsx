@@ -122,7 +122,7 @@ export function OrderPanel({ instrument, markPrice }: OrderPanelProps) {
       </div>
 
       <div className="phase-note">
-        <strong>Phase 1 — Board Preview:</strong> Live Bitunix feed active. Real margin engine arrives in Phase 2; live paper orders unlock in Phase 3. Flat 0.5% MMR · 0% fees.
+        <strong>Phase 2 — Margin Engine Ready:</strong> Isolated/cross math, flat 0.5% MMR, and real leverage ΔM logic are tested in the Engine Check tab below. Live paper order execution unlocks in Phase 3.
       </div>
     </div>
   );
