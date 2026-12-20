@@ -1,0 +1,288 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  CandlestickSeries,
+  ColorType,
+  CrosshairMode,
+  createChart,
+  type CandlestickData,
+  type IChartApi,
+  type ISeriesApi,
+  type UTCTimestamp,
+} from 'lightweight-charts';
+import type { InstrumentConfig } from '../config/instruments';
+import { TIMEFRAMES, type OhlcCandle, type Timeframe } from '../engine/heikinAshi';
+import { formatDateUtc, formatPrice } from '../utils/format';
+
+interface ChartPanelProps {
+  instrument: InstrumentConfig;
+  timeframe: Timeframe;
+  onTimeframeChange: (tf: Timeframe) => void;
+  candles: OhlcCandle[];
+  liveCandle: OhlcCandle | null;
+  loading: boolean;
+  error: string | null;
+  /** Incremented whenever a fresh symbol/timeframe dataset finishes loading */
+  datasetVersion: number;
+}
+
+function toChartBar(c: OhlcCandle): CandlestickData<UTCTimestamp> {
+  return {
+    time: c.time as UTCTimestamp,
+    open: c.open,
+    high: c.high,
+    low: c.low,
+    close: c.close,
+  };
+}
+
+export function ChartPanel({
+  instrument,
+  timeframe,
+  onTimeframeChange,
+  candles,
+  liveCandle,
+  loading,
+  error,
+  datasetVersion,
+}: ChartPanelProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const chartRef = useRef<IChartApi | null>(null);
+  const seriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
+  const [hovered, setHovered] = useState<OhlcCandle | null>(null);
+
+  // Initialize lightweight-charts instance once
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const chart = createChart(el, {
+      layout: {
+        background: { type: ColorType.Solid, color: '#111114' },
+        textColor: '#9c9ca8',
+        fontFamily: "'JetBrains Mono', ui-monospace, monospace",
+        fontSize: 11,
+      },
+      grid: {
+        vertLines: { color: 'rgba(37, 37, 45, 0.55)' },
+        horzLines: { color: 'rgba(37, 37, 45, 0.55)' },
+      },
+      crosshair: {
+        mode: CrosshairMode.Normal,
+        vertLine: { color: 'rgba(212, 175, 55, 0.55)', labelBackgroundColor: '#25252d' },
+        horzLine: { color: 'rgba(212, 175, 55, 0.55)', labelBackgroundColor: '#25252d' },
+      },
+      rightPriceScale: {
+        borderColor: '#25252d',
+        scaleMargins: { top: 0.1, bottom: 0.12 },
+      },
+      timeScale: {
+        borderColor: '#25252d',
+        timeVisible: true,
+        secondsVisible: false,
+        rightOffset: 6,
+      },
+      handleScroll: {
+        mouseWheel: true,
+        pressedMouseMove: true,
+        horzTouchDrag: true,
+        vertTouchDrag: false,
+      },
+      handleScale: {
+        axisPressedMouseMove: true,
+        mouseWheel: true,
+        pinch: true,
+      },
+    });
+
+    const series = chart.addSeries(CandlestickSeries, {
+      upColor: '#0ecb81',
+      downColor: '#f6465d',
+      borderUpColor: '#0ecb81',
+      borderDownColor: '#f6465d',
+      wickUpColor: '#0ecb81',
+      wickDownColor: '#f6465d',
+      priceFormat: {
+        type: 'price',
+        precision: instrument.pricePrecision,
+        minMove: 1 / 10 ** instrument.pricePrecision,
+      },
+    });
+
+    chart.subscribeCrosshairMove((param) => {
+      if (!param.time || !param.seriesData.size) {
+        setHovered(null);
+        return;
+      }
+      const data = param.seriesData.get(series) as CandlestickData<UTCTimestamp> | undefined;
+      if (data) {
+        setHovered({
+          time: Number(data.time),
+          open: data.open,
+          high: data.high,
+          low: data.low,
+          close: data.close,
+        });
+      }
+    });
+
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const { width, height } = entry.contentRect;
+        if (width > 0 && height > 0) {
+          chart.applyOptions({ width, height });
+        }
+      }
+    });
+    observer.observe(el);
+
+    chartRef.current = chart;
+    seriesRef.current = series;
+
+    return () => {
+      observer.disconnect();
+      chart.remove();
+      chartRef.current = null;
+      seriesRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Update price precision whenever active instrument changes
+  useEffect(() => {
+    const series = seriesRef.current;
+    if (!series) return;
+    series.applyOptions({
+      priceFormat: {
+        type: 'price',
+        precision: instrument.pricePrecision,
+        minMove: 1 / 10 ** instrument.pricePrecision,
+      },
+    });
+  }, [instrument.pricePrecision]);
+
+  // Load full dataset when symbol/timeframe refreshes
+  useEffect(() => {
+    const series = seriesRef.current;
+    const chart = chartRef.current;
+    if (!series || !chart) return;
+
+    if (candles.length === 0) {
+      series.setData([]);
+      return;
+    }
+
+    series.setData(candles.map(toChartBar));
+
+    // For Month/Week show all available history immediately; for shorter TFs frame the latest 120 bars
+    if (timeframe === '1M' || timeframe === '1w' || candles.length <= 120) {
+      chart.timeScale().fitContent();
+    } else {
+      chart.timeScale().setVisibleLogicalRange({
+        from: candles.length - 120,
+        to: candles.length + 5,
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [datasetVersion]);
+
+  // Apply live developing Heikin Ashi candle tick smoothly
+  useEffect(() => {
+    const series = seriesRef.current;
+    if (!series || !liveCandle) return;
+    try {
+      series.update(toChartBar(liveCandle));
+    } catch {
+      // Ignore rare out-of-order frame during rapid TF switch
+    }
+  }, [liveCandle]);
+
+  const displayed = hovered ?? liveCandle ?? candles[candles.length - 1] ?? null;
+  const isUp = displayed ? displayed.close >= displayed.open : true;
+  const firstDate = candles.length > 0 ? formatDateUtc(candles[0].time) : null;
+
+  return (
+    <div className="panel chart-panel">
+      <div className="chart-toolbar">
+        <div className="tf-group" role="tablist" aria-label="Timeframes">
+          {TIMEFRAMES.map((tf) => (
+            <button
+              key={tf.id}
+              type="button"
+              role="tab"
+              aria-selected={tf.id === timeframe}
+              className={`tf-btn ${tf.id === timeframe ? 'active' : ''}`}
+              onClick={() => onTimeframeChange(tf.id)}
+            >
+              {tf.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="chart-meta">
+          <span className="ha-badge">Heikin Ashi</span>
+          {candles.length > 0 && (
+            <span className="num">
+              {candles.length} bars{firstDate ? ` · from ${firstDate}` : ''}
+            </span>
+          )}
+          <button
+            type="button"
+            className="tf-btn"
+            style={{ border: '1px solid #25252d', borderRadius: 4, padding: '2px 8px', fontSize: 11 }}
+            onClick={() => chartRef.current?.timeScale().fitContent()}
+          >
+            Fit
+          </button>
+        </div>
+      </div>
+
+      <div className="chart-legend num">
+        <div className="chart-legend-left">
+          <span style={{ color: '#f2f2f5', fontWeight: 700, fontFamily: 'var(--font-ui)' }}>
+            {instrument.symbol} · {TIMEFRAMES.find((t) => t.id === timeframe)?.label} (HA)
+          </span>
+          {displayed && (
+            <>
+              <span className="legend-item">
+                <span>O</span>
+                <strong className={isUp ? 'up' : 'down'}>
+                  {formatPrice(displayed.open, instrument.pricePrecision)}
+                </strong>
+              </span>
+              <span className="legend-item">
+                <span>H</span>
+                <strong className={isUp ? 'up' : 'down'}>
+                  {formatPrice(displayed.high, instrument.pricePrecision)}
+                </strong>
+              </span>
+              <span className="legend-item">
+                <span>L</span>
+                <strong className={isUp ? 'up' : 'down'}>
+                  {formatPrice(displayed.low, instrument.pricePrecision)}
+                </strong>
+              </span>
+              <span className="legend-item">
+                <span>C</span>
+                <strong className={isUp ? 'up' : 'down'}>
+                  {formatPrice(displayed.close, instrument.pricePrecision)}
+                </strong>
+              </span>
+            </>
+          )}
+        </div>
+        <span className="chart-hint-inline" style={{ fontFamily: 'var(--font-ui)' }}>
+          Scroll to zoom · Drag to pan · Pinch on touch
+        </span>
+      </div>
+
+      <div className="chart-body" ref={containerRef}>
+        {loading && <div className="chart-overlay-msg">Loading Bitunix {timeframe} history…</div>}
+        {!loading && error && (
+          <div className="chart-overlay-msg" style={{ color: '#f6465d' }}>
+            {error}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
