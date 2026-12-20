@@ -1,12 +1,26 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BottomTables } from './components/BottomTables';
 import { ChartPanel } from './components/ChartPanel';
 import { Header } from './components/Header';
+import { LeverageModal } from './components/LeverageModal';
 import { OrderBookPanel } from './components/OrderBookPanel';
 import { OrderPanel } from './components/OrderPanel';
 import { TickerBar } from './components/TickerBar';
 import { ENABLED_INSTRUMENTS, PRIMARY_INSTRUMENT, getInstrument } from './config/instruments';
+import { getBookSummary, getPositionViews } from './engine/engine';
 import { toHeikinAshi, updateLiveHeikinAshi, type OhlcCandle, type Timeframe } from './engine/heikinAshi';
+import type { BookState, MarginMode, MarkPriceMap, OrderType, PositionView, Side } from './engine/types';
+import {
+  adjustPositionLeverage,
+  cancelOrder,
+  closePositionApi,
+  fetchBook,
+  listBooks,
+  submitLimitOrder,
+  submitMarketOrder,
+  syncMarkPrices,
+  type BookListItem,
+} from './services/api';
 import {
   BitunixPublicStream,
   fetchDepth,
@@ -17,6 +31,12 @@ import {
 } from './services/bitunix';
 
 const ALL_SYMBOLS = ENABLED_INSTRUMENTS.map((i) => i.symbol);
+
+interface ToastMsg {
+  id: number;
+  kind: 'success' | 'error' | 'warn';
+  text: string;
+}
 
 export default function App() {
   const [symbol, setSymbol] = useState<string>(PRIMARY_INSTRUMENT.symbol);
@@ -30,14 +50,73 @@ export default function App() {
   const [chartLoading, setChartLoading] = useState(true);
   const [chartError, setChartError] = useState<string | null>(null);
 
+  // Trading state (server-authoritative SQLite backend)
+  const [books, setBooks] = useState<BookListItem[]>([]);
+  const [activeBookId, setActiveBookId] = useState<string>('');
+  const [activeBook, setActiveBook] = useState<BookState | null>(null);
+  const [pickedLimitPrice, setPickedLimitPrice] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [levModalPosId, setLevModalPosId] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastMsg | null>(null);
+
   const streamRef = useRef<BitunixPublicStream | null>(null);
   const haHistoryRef = useRef<OhlcCandle[]>([]);
   const symbolRef = useRef(symbol);
   const tfRef = useRef(timeframe);
+  const tickersRef = useRef(tickers);
+  const activeBookRef = useRef(activeBook);
   symbolRef.current = symbol;
   tfRef.current = timeframe;
+  tickersRef.current = tickers;
+  activeBookRef.current = activeBook;
 
   const activeInstrument = getInstrument(symbol) ?? PRIMARY_INSTRUMENT;
+
+  const notify = useCallback((kind: ToastMsg['kind'], text: string) => {
+    const id = Date.now();
+    setToast({ id, kind, text });
+    window.setTimeout(() => {
+      setToast((prev) => (prev?.id === id ? null : prev));
+    }, 4500);
+  }, []);
+
+  // Load books list on mount
+  useEffect(() => {
+    let cancelled = false;
+    listBooks()
+      .then((list) => {
+        if (cancelled) return;
+        setBooks(list);
+        if (list.length > 0) {
+          const saved = window.localStorage.getItem('wc_active_book');
+          const pick = list.find((b) => b.id === saved) ?? list.find((b) => b.displayName === 'CryptoWarLord369') ?? list[0];
+          setActiveBookId(pick.id);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) notify('error', 'Local trading API offline — start server with npm run server.');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [notify]);
+
+  // Load full BookState whenever activeBookId changes
+  useEffect(() => {
+    if (!activeBookId) return;
+    window.localStorage.setItem('wc_active_book', activeBookId);
+    let cancelled = false;
+    fetchBook(activeBookId)
+      .then((b) => {
+        if (!cancelled) setActiveBook(b);
+      })
+      .catch((err) => {
+        if (!cancelled) notify('error', err instanceof Error ? err.message : 'Failed to load book.');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeBookId, notify]);
 
   // Initial REST ticker snapshot for all 5 configured instruments
   useEffect(() => {
@@ -52,7 +131,7 @@ export default function App() {
         });
       })
       .catch(() => {
-        // WS stream will still populate tickers
+        // WS stream will populate tickers
       });
     return () => {
       cancelled = true;
@@ -148,12 +227,192 @@ export default function App() {
     };
   }, [symbol, timeframe]);
 
+  // Real-time Bitunix mark price sync loop for resting limit fills & liquidations
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const book = activeBookRef.current;
+      if (!book) return;
+      if (book.positions.length === 0 && book.openOrders.length === 0) return;
+
+      const marks: MarkPriceMap = {};
+      for (const [sym, t] of Object.entries(tickersRef.current)) {
+        if (t.markPrice > 0) marks[sym] = t.markPrice;
+      }
+      if (Object.keys(marks).length === 0) return;
+
+      syncMarkPrices(book.id, marks)
+        .then((res) => {
+          if (!res.changed) return;
+          setActiveBook(res.book);
+          if (res.filledOrderIds.length > 0) {
+            notify('success', `Filled ${res.filledOrderIds.length} limit order(s) at live market price.`);
+          }
+          if (res.liquidatedIsolatedIds.length > 0) {
+            notify('warn', `Isolated liquidation triggered (${res.liquidatedIsolatedIds.length} position).`);
+          }
+          if (res.liquidatedCrossIds.length > 0) {
+            notify('warn', `Cross liquidation triggered (${res.liquidatedCrossIds.length} position(s)).`);
+          }
+        })
+        .catch(() => {
+          // transient poll errors ignored
+        });
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [notify]);
+
+  const markMap: MarkPriceMap = useMemo(() => {
+    const map: MarkPriceMap = {};
+    for (const [sym, t] of Object.entries(tickers)) {
+      if (t.markPrice > 0) map[sym] = t.markPrice;
+    }
+    return map;
+  }, [tickers]);
+
+  const bookSummary = useMemo(
+    () => (activeBook ? getBookSummary(activeBook, markMap) : null),
+    [activeBook, markMap]
+  );
+
+  const positionViews = useMemo(
+    () => (activeBook ? getPositionViews(activeBook, markMap) : []),
+    [activeBook, markMap]
+  );
+
+  const levModalPos: PositionView | null = useMemo(
+    () => (levModalPosId ? positionViews.find((p) => p.id === levModalPosId) ?? null : null),
+    [levModalPosId, positionViews]
+  );
+
   const activeTicker = tickers[activeInstrument.symbol];
+
+  async function handleSubmitOrder(order: {
+    orderType: OrderType;
+    side: Side;
+    mode: MarginMode;
+    qty: string;
+    price: string;
+    leverage: number;
+  }) {
+    if (!activeBook) {
+      notify('error', 'No active book loaded.');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      if (order.orderType === 'market') {
+        const res = await submitMarketOrder(activeBook.id, {
+          symbol: activeInstrument.symbol,
+          side: order.side,
+          mode: order.mode,
+          qty: order.qty,
+          price: order.price,
+          leverage: order.leverage,
+        });
+        setActiveBook(res.book);
+        notify(
+          'success',
+          `Opened ${order.side.toUpperCase()} ${order.qty} ${activeInstrument.baseAsset} @ ${Number(order.price).toFixed(activeInstrument.pricePrecision)} (${order.leverage}x ${order.mode})`
+        );
+      } else {
+        const res = await submitLimitOrder(activeBook.id, {
+          symbol: activeInstrument.symbol,
+          side: order.side,
+          mode: order.mode,
+          qty: order.qty,
+          price: order.price,
+          leverage: order.leverage,
+        });
+        setActiveBook(res.book);
+        notify(
+          'success',
+          `Placed Limit ${order.side.toUpperCase()} ${order.qty} ${activeInstrument.baseAsset} @ ${Number(order.price).toFixed(activeInstrument.pricePrecision)} (reserved ${Number(res.order.reservedMargin).toFixed(2)} USDT)`
+        );
+      }
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Order rejected.');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleConfirmLeverage(newLeverage: number) {
+    if (!activeBook || !levModalPos) return;
+    setSubmitting(true);
+    try {
+      const mark = markMap[levModalPos.symbol] ?? levModalPos.markPrice;
+      const res = await adjustPositionLeverage(activeBook.id, levModalPos.id, {
+        newLeverage,
+        markPrice: String(mark),
+        markPrices: markMap,
+      });
+      setActiveBook(res.book);
+      const d = Number(res.adjustment.marginDelta);
+      notify(
+        'success',
+        d > 0
+          ? `Leverage lowered to ${newLeverage}x — added ${d.toFixed(2)} USDT from available balance.`
+          : `Leverage raised to ${newLeverage}x — released ${Math.abs(d).toFixed(2)} USDT back to available balance.`
+      );
+      setLevModalPosId(null);
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Leverage change rejected.');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleClosePosition(pos: PositionView, fraction?: number) {
+    if (!activeBook) return;
+    const closePrice = String(markMap[pos.symbol] ?? pos.markPrice);
+    const closeQty =
+      fraction !== undefined ? String((Number(pos.qty) * fraction).toFixed(8)) : undefined;
+    try {
+      const res = await closePositionApi(activeBook.id, pos.id, { closePrice, qty: closeQty });
+      setActiveBook(res.book);
+      const pnl = Number(res.closed.realizedPnL);
+      notify(
+        pnl >= 0 ? 'success' : 'warn',
+        `Closed ${Number(res.closed.closedQty).toFixed(3)} ${pos.symbol} @ ${Number(closePrice).toFixed(2)} (Realized ${pnl >= 0 ? '+' : ''}${pnl.toFixed(2)} USDT)`
+      );
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Close failed.');
+    }
+  }
+
+  async function handleCancelOrder(orderId: string) {
+    if (!activeBook) return;
+    try {
+      const res = await cancelOrder(activeBook.id, orderId);
+      setActiveBook(res.book);
+      notify(
+        'success',
+        `Cancelled limit order — released ${Number(res.cancelledOrder.reservedMargin).toFixed(2)} USDT.`
+      );
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Cancel failed.');
+    }
+  }
 
   return (
     <div className="app-shell">
-      <Header feedStatus={feedStatus} activeNav="trade" onNavChange={() => {}} />
+      <Header
+        feedStatus={feedStatus}
+        activeNav="trade"
+        onNavChange={() => {}}
+        books={books}
+        activeBookId={activeBookId}
+        onSelectBook={setActiveBookId}
+        availableUsdt={bookSummary?.availableBalance}
+        equityUsdt={bookSummary?.totalEquity}
+      />
       <TickerBar activeInstrument={activeInstrument} tickers={tickers} onSelectSymbol={setSymbol} />
+
+      {toast && (
+        <div className={`toast-banner ${toast.kind}`} role="status">
+          {toast.text}
+        </div>
+      )}
 
       <main className="exchange-grid">
         <div className="main-left-col">
@@ -167,7 +426,15 @@ export default function App() {
             error={chartError}
             datasetVersion={datasetVersion}
           />
-          <BottomTables instrument={activeInstrument} markPrice={activeTicker?.markPrice} />
+          <BottomTables
+            instrument={activeInstrument}
+            markPrice={activeTicker?.markPrice}
+            book={activeBook}
+            positionViews={positionViews}
+            onAdjustLeverageClick={(pos) => setLevModalPosId(pos.id)}
+            onClosePosition={handleClosePosition}
+            onCancelOrder={handleCancelOrder}
+          />
         </div>
 
         <aside className="right-col">
@@ -176,10 +443,32 @@ export default function App() {
             book={orderBook}
             lastPrice={activeTicker?.lastPrice}
             changePct24h={activeTicker?.changePct24h}
+            onPickPrice={setPickedLimitPrice}
           />
-          <OrderPanel instrument={activeInstrument} markPrice={activeTicker?.markPrice} />
+          <OrderPanel
+            instrument={activeInstrument}
+            markPrice={activeTicker?.markPrice}
+            lastPrice={activeTicker?.lastPrice}
+            availableBalance={bookSummary?.availableBalance ?? '10000'}
+            pickedLimitPrice={pickedLimitPrice}
+            onClearedPickedPrice={() => setPickedLimitPrice(null)}
+            submitting={submitting}
+            onSubmitOrder={handleSubmitOrder}
+          />
         </aside>
       </main>
+
+      {levModalPos && (
+        <LeverageModal
+          position={levModalPos}
+          instrument={getInstrument(levModalPos.symbol) ?? activeInstrument}
+          availableBalance={bookSummary?.availableBalance ?? '0'}
+          markPrice={String(markMap[levModalPos.symbol] ?? levModalPos.markPrice)}
+          submitting={submitting}
+          onClose={() => setLevModalPosId(null)}
+          onConfirm={handleConfirmLeverage}
+        />
+      )}
     </div>
   );
 }

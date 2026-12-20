@@ -7,10 +7,10 @@ interface OrderBookPanelProps {
   book: OrderBookSnapshot | null;
   lastPrice?: number;
   changePct24h?: number;
+  onPickPrice?: (price: string) => void;
 }
 
-export function OrderBookPanel({ instrument, book, lastPrice, changePct24h }: OrderBookPanelProps) {
-  // Show 7 asks (highest at top, lowest right above spread) stacked over 7 bids (highest right below spread)
+export function OrderBookPanel({ instrument, book, lastPrice, changePct24h, onPickPrice }: OrderBookPanelProps) {
   const visibleCount = 7;
   const asksAsc = book ? book.asks.slice(0, visibleCount) : [];
   const asksDisplay = [...asksAsc].reverse();
@@ -41,8 +41,14 @@ export function OrderBookPanel({ instrument, book, lastPrice, changePct24h }: Or
         ) : (
           asksDisplay.map((level) => {
             const pct = Math.min(100, (level.total / Math.max(maxAskTotal, 1e-9)) * 100);
+            const priceStr = level.price.toFixed(instrument.pricePrecision);
             return (
-              <div key={`a-${level.price}`} className="ob-row ask num">
+              <div
+                key={`a-${level.price}`}
+                className="ob-row ask num clickable"
+                title={`Click to use ${priceStr} as Limit price`}
+                onClick={() => onPickPrice?.(priceStr)}
+              >
                 <div className="ob-row-bar" style={{ width: `${pct}%` }} />
                 <span className="ob-price">{formatPrice(level.price, instrument.pricePrecision)}</span>
                 <span>{formatQty(level.qty, instrument.qtyPrecision)}</span>
@@ -73,8 +79,14 @@ export function OrderBookPanel({ instrument, book, lastPrice, changePct24h }: Or
         ) : (
           bidsDisplay.map((level) => {
             const pct = Math.min(100, (level.total / Math.max(maxBidTotal, 1e-9)) * 100);
+            const priceStr = level.price.toFixed(instrument.pricePrecision);
             return (
-              <div key={`b-${level.price}`} className="ob-row bid num">
+              <div
+                key={`b-${level.price}`}
+                className="ob-row bid num clickable"
+                title={`Click to use ${priceStr} as Limit price`}
+                onClick={() => onPickPrice?.(priceStr)}
+              >
                 <div className="ob-row-bar" style={{ width: `${pct}%` }} />
                 <span className="ob-price">{formatPrice(level.price, instrument.pricePrecision)}</span>
                 <span>{formatQty(level.qty, instrument.qtyPrecision)}</span>

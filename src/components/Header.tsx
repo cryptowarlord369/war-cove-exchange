@@ -1,9 +1,15 @@
 import { Shield, Trophy, Wallet } from 'lucide-react';
+import type { BookListItem } from '../services/api';
 
 interface HeaderProps {
   feedStatus: 'connecting' | 'live' | 'reconnecting' | 'error';
   activeNav: 'trade' | 'scoreboard';
   onNavChange: (nav: 'trade' | 'scoreboard') => void;
+  books: BookListItem[];
+  activeBookId: string;
+  onSelectBook: (bookId: string) => void;
+  availableUsdt?: string;
+  equityUsdt?: string;
 }
 
 const STATUS_LABEL: Record<HeaderProps['feedStatus'], string> = {
@@ -13,7 +19,23 @@ const STATUS_LABEL: Record<HeaderProps['feedStatus'], string> = {
   error: 'FEED ERROR',
 };
 
-export function Header({ feedStatus, activeNav, onNavChange }: HeaderProps) {
+function fmtUsdt(val?: string): string {
+  if (!val) return '—';
+  const n = Number(val);
+  if (!Number.isFinite(n)) return '—';
+  return n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+export function Header({
+  feedStatus,
+  activeNav,
+  onNavChange,
+  books,
+  activeBookId,
+  onSelectBook,
+  availableUsdt,
+  equityUsdt,
+}: HeaderProps) {
   return (
     <header className="wc-header">
       <div className="wc-brand">
@@ -54,10 +76,29 @@ export function Header({ feedStatus, activeNav, onNavChange }: HeaderProps) {
       </nav>
 
       <div className="wc-header-right">
+        {books.length > 0 && (
+          <label className="book-select-wrap" title="Active trading book">
+            <span className="book-select-label">Book</span>
+            <select
+              className="book-select"
+              value={activeBookId}
+              onChange={(e) => onSelectBook(e.target.value)}
+            >
+              {books.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.displayName} ({b.kind.toUpperCase()})
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <div className="wallet-chip">
           <Wallet size={13} color="#d4af37" />
-          <span>Start Book:</span>
-          <strong className="num">10,000.00 USDT</strong>
+          <span>Equity:</span>
+          <strong className="num">{fmtUsdt(equityUsdt)}</strong>
+          <span style={{ opacity: 0.5 }}>|</span>
+          <span>Avail:</span>
+          <strong className="num">{fmtUsdt(availableUsdt)} USDT</strong>
         </div>
         <div className={`feed-badge ${feedStatus}`}>
           <span className="feed-dot" />
