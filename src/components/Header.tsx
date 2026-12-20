@@ -1,10 +1,13 @@
-import { Shield, Trophy, Wallet } from 'lucide-react';
+import { LogOut, Shield, Trophy, User, Wallet } from 'lucide-react';
 import type { BookListItem } from '../services/api';
 
 interface HeaderProps {
   feedStatus: 'connecting' | 'live' | 'reconnecting' | 'error';
   activeNav: 'trade' | 'scoreboard';
-  onNavChange: (nav: 'trade' | 'scoreboard') => void;
+  onOpenScoreboard: () => void;
+  onOpenAuth: () => void;
+  onLogout: () => void;
+  signedInName: string | null;
   books: BookListItem[];
   activeBookId: string;
   onSelectBook: (bookId: string) => void;
@@ -29,7 +32,10 @@ function fmtUsdt(val?: string): string {
 export function Header({
   feedStatus,
   activeNav,
-  onNavChange,
+  onOpenScoreboard,
+  onOpenAuth,
+  onLogout,
+  signedInName,
   books,
   activeBookId,
   onSelectBook,
@@ -59,16 +65,13 @@ export function Header({
         <button
           type="button"
           className={`wc-nav-btn ${activeNav === 'trade' ? 'active' : ''}`}
-          onClick={() => onNavChange('trade')}
         >
           Trade
         </button>
         <button
           type="button"
           className={`wc-nav-btn ${activeNav === 'scoreboard' ? 'active' : ''}`}
-          onClick={() => onNavChange('scoreboard')}
-          disabled
-          title="Unlocks in Phase 4"
+          onClick={onOpenScoreboard}
         >
           <Trophy size={13} style={{ verticalAlign: '-2px', marginRight: 5 }} />
           Scoreboard
@@ -100,6 +103,18 @@ export function Header({
           <span>Avail:</span>
           <strong className="num">{fmtUsdt(availableUsdt)} USDT</strong>
         </div>
+        {signedInName ? (
+          <button type="button" className="auth-btn signed-in" onClick={onLogout} title="Sign out of player profile">
+            <User size={12} />
+            <span>{signedInName}</span>
+            <LogOut size={12} style={{ opacity: 0.75 }} />
+          </button>
+        ) : (
+          <button type="button" className="auth-btn" onClick={onOpenAuth}>
+            <User size={12} />
+            <span>Player Login</span>
+          </button>
+        )}
         <div className={`feed-badge ${feedStatus}`}>
           <span className="feed-dot" />
           <span>{STATUS_LABEL[feedStatus]}</span>

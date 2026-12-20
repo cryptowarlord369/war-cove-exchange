@@ -115,6 +115,12 @@ export function LeverageModal({
             <div className="toast-inline error">{preview.rejectReason}</div>
           )}
 
+          <div className="beginner-privacy-note">
+            <span>
+              <strong>Real exchange rule:</strong> Lowering leverage <em>adds real USDT</em> from your available balance to push liquidation away. Raising leverage <em>releases USDT</em> back and brings liquidation closer.
+            </span>
+          </div>
+
           <div className="modal-actions">
             <button type="button" className="btn-secondary" onClick={onClose}>
               Cancel

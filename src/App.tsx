@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AuthModal } from './components/AuthModal';
 import { BottomTables } from './components/BottomTables';
 import { ChartPanel } from './components/ChartPanel';
 import { Header } from './components/Header';
 import { LeverageModal } from './components/LeverageModal';
 import { OrderBookPanel } from './components/OrderBookPanel';
 import { OrderPanel } from './components/OrderPanel';
+import { ScoreboardModal } from './components/ScoreboardModal';
 import { TickerBar } from './components/TickerBar';
 import { ENABLED_INSTRUMENTS, PRIMARY_INSTRUMENT, getInstrument } from './config/instruments';
 import { getBookSummary, getPositionViews } from './engine/engine';
@@ -15,7 +17,9 @@ import {
   cancelOrder,
   closePositionApi,
   fetchBook,
+  fetchSessionBook,
   listBooks,
+  logoutPlayer,
   submitLimitOrder,
   submitMarketOrder,
   syncMarkPrices,
@@ -54,6 +58,9 @@ export default function App() {
   const [books, setBooks] = useState<BookListItem[]>([]);
   const [activeBookId, setActiveBookId] = useState<string>('');
   const [activeBook, setActiveBook] = useState<BookState | null>(null);
+  const [signedInBook, setSignedInBook] = useState<BookState | null>(null);
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [showScoreboard, setShowScoreboard] = useState(false);
   const [pickedLimitPrice, setPickedLimitPrice] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [levModalPosId, setLevModalPosId] = useState<string | null>(null);
@@ -80,16 +87,30 @@ export default function App() {
     }, 4500);
   }, []);
 
-  // Load books list on mount
+  const refreshBooksList = useCallback(async () => {
+    const list = await listBooks();
+    setBooks(list);
+    return list;
+  }, []);
+
+  // Load books list & restore saved human player session on mount
   useEffect(() => {
     let cancelled = false;
-    listBooks()
-      .then((list) => {
+    Promise.all([refreshBooksList(), fetchSessionBook()])
+      .then(([list, sessionBook]) => {
         if (cancelled) return;
-        setBooks(list);
+        if (sessionBook) {
+          setSignedInBook(sessionBook);
+          setActiveBookId(sessionBook.id);
+          setActiveBook(sessionBook);
+          return;
+        }
         if (list.length > 0) {
           const saved = window.localStorage.getItem('wc_active_book');
-          const pick = list.find((b) => b.id === saved) ?? list.find((b) => b.displayName === 'CryptoWarLord369') ?? list[0];
+          const pick =
+            list.find((b) => b.id === saved && b.kind === 'ai') ??
+            list.find((b) => b.displayName === 'CryptoWarLord369') ??
+            list[0];
           setActiveBookId(pick.id);
         }
       })
@@ -99,7 +120,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [notify]);
+  }, [notify, refreshBooksList]);
 
   // Load full BookState whenever activeBookId changes
   useEffect(() => {
@@ -394,15 +415,50 @@ export default function App() {
     }
   }
 
+  async function handleAuthenticated(book: BookState, isNew: boolean) {
+    setSignedInBook(book);
+    setActiveBookId(book.id);
+    setActiveBook(book);
+    setShowAuthModal(false);
+    await refreshBooksList().catch(() => {});
+    notify(
+      'success',
+      isNew
+        ? `Welcome, ${book.displayName}! Your book starts at 10,000.00 USDT.`
+        : `Signed in as ${book.displayName}.`
+    );
+  }
+
+  async function handleLogout() {
+    await logoutPlayer();
+    setSignedInBook(null);
+    const aiPick = books.find((b) => b.displayName === 'CryptoWarLord369') ?? books.find((b) => b.kind === 'ai');
+    if (aiPick) setActiveBookId(aiPick.id);
+    notify('success', 'Signed out of player profile.');
+  }
+
+  function handleSelectBook(nextId: string) {
+    const target = books.find((b) => b.id === nextId);
+    if (target && target.kind === 'human' && signedInBook?.id !== target.id) {
+      setShowAuthModal(true);
+      notify('warn', `Sign in with "${target.displayName}"'s PIN to trade on that player book.`);
+      return;
+    }
+    setActiveBookId(nextId);
+  }
+
   return (
     <div className="app-shell">
       <Header
         feedStatus={feedStatus}
-        activeNav="trade"
-        onNavChange={() => {}}
+        activeNav={showScoreboard ? 'scoreboard' : 'trade'}
+        onOpenScoreboard={() => setShowScoreboard(true)}
+        onOpenAuth={() => setShowAuthModal(true)}
+        onLogout={handleLogout}
+        signedInName={signedInBook?.displayName ?? null}
         books={books}
         activeBookId={activeBookId}
-        onSelectBook={setActiveBookId}
+        onSelectBook={handleSelectBook}
         availableUsdt={bookSummary?.availableBalance}
         equityUsdt={bookSummary?.totalEquity}
       />
@@ -467,6 +523,21 @@ export default function App() {
           submitting={submitting}
           onClose={() => setLevModalPosId(null)}
           onConfirm={handleConfirmLeverage}
+        />
+      )}
+
+      {showAuthModal && (
+        <AuthModal
+          onClose={() => setShowAuthModal(false)}
+          onAuthenticated={handleAuthenticated}
+        />
+      )}
+
+      {showScoreboard && (
+        <ScoreboardModal
+          markPrices={markMap}
+          activeBookId={activeBookId}
+          onClose={() => setShowScoreboard(false)}
         />
       )}
     </div>

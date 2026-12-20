@@ -10,18 +10,45 @@ export interface BookListItem {
   summary: BookSummary;
 }
 
-export interface ApiResult<T> {
-  ok: boolean;
-  error?: string;
-  code?: string;
-  book?: BookState;
-  data?: T;
+export interface ScoreboardEntry {
+  rank: number;
+  id: string;
+  displayName: string;
+  kind: 'ai' | 'human';
+  walletBalance: string;
+  realizedPnL: string;
+  openUPnL: string;
+  totalEquity: string;
+  availableBalance: string;
+  openPositionCount: number;
+  openOrderCount: number;
+}
+
+const SESSION_KEY = 'wc_session_token';
+
+export function getStoredToken(): string | null {
+  try {
+    return window.localStorage.getItem(SESSION_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredToken(token: string | null): void {
+  try {
+    if (token) window.localStorage.setItem(SESSION_KEY, token);
+    else window.localStorage.removeItem(SESSION_KEY);
+  } catch {
+    // ignore storage failures
+  }
 }
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
+  const token = getStoredToken();
+  const authHeader: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
   const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
     ...init,
+    headers: { 'Content-Type': 'application/json', ...authHeader, ...(init?.headers ?? {}) },
   });
   const json = await res.json();
   if (!res.ok) {
@@ -31,6 +58,58 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
     throw err;
   }
   return json as T;
+}
+
+export async function registerPlayer(
+  displayName: string,
+  pin: string
+): Promise<{ token: string; book: BookState }> {
+  const res = await req<{ ok: true; token: string; book: BookState }>('/api/auth/register', {
+    method: 'POST',
+    body: JSON.stringify({ displayName, pin }),
+  });
+  setStoredToken(res.token);
+  return { token: res.token, book: res.book };
+}
+
+export async function loginPlayer(
+  displayName: string,
+  pin: string
+): Promise<{ token: string; book: BookState }> {
+  const res = await req<{ ok: true; token: string; book: BookState }>('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ displayName, pin }),
+  });
+  setStoredToken(res.token);
+  return { token: res.token, book: res.book };
+}
+
+export async function logoutPlayer(): Promise<void> {
+  try {
+    await req('/api/auth/logout', { method: 'POST' });
+  } catch {
+    // clear local session even if server already dropped it
+  }
+  setStoredToken(null);
+}
+
+export async function fetchSessionBook(): Promise<BookState | null> {
+  if (!getStoredToken()) return null;
+  try {
+    const res = await req<{ ok: true; book: BookState }>('/api/auth/me');
+    return res.book;
+  } catch {
+    setStoredToken(null);
+    return null;
+  }
+}
+
+export async function fetchScoreboard(markPrices: MarkPriceMap): Promise<ScoreboardEntry[]> {
+  const res = await req<{ ok: true; entries: ScoreboardEntry[] }>('/api/scoreboard', {
+    method: 'POST',
+    body: JSON.stringify({ markPrices }),
+  });
+  return res.entries;
 }
 
 export async function listBooks(): Promise<BookListItem[]> {

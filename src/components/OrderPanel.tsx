@@ -3,6 +3,7 @@ import type { InstrumentConfig } from '../config/instruments';
 import { calcInitialMargin, calcIsolatedLiqPrice, calcNotional } from '../engine/math';
 import type { MarginMode, OrderType, Side } from '../engine/types';
 import { formatPrice } from '../utils/format';
+import { HelpTip } from './HelpTip';
 
 interface OrderPanelProps {
   instrument: InstrumentConfig;
@@ -37,6 +38,7 @@ export function OrderPanel({
   const [leverage, setLeverage] = useState<number>(Math.min(10, instrument.maxLeverage));
   const [limitPrice, setLimitPrice] = useState<string>('');
   const [sizeInput, setSizeInput] = useState<string>('');
+  const [showGuide, setShowGuide] = useState(false);
 
   useEffect(() => {
     setLeverage((prev) => Math.min(Math.max(prev, instrument.minLeverage), instrument.maxLeverage));
@@ -122,6 +124,7 @@ export function OrderPanel({
           >
             Cross
           </button>
+          <HelpTip text="Isolated puts ONLY the margin for this one trade at risk. Cross shares your full non-isolated balance across all cross trades — if total cross equity hits maintenance margin, all cross trades close together." />
         </div>
         <label className="lev-badge-input num" title={`Allowed: ${instrument.minLeverage}x–${instrument.maxLeverage}x`}>
           <input
@@ -165,7 +168,10 @@ export function OrderPanel({
 
       <div className="op-field">
         <div className="op-label-row">
-          <span>Leverage</span>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            Leverage
+            <HelpTip text="Leverage multiplies your buying power — bigger gains AND bigger losses. 10x means 100 USDT controls 1,000 USDT of coin." />
+          </span>
           <span className="num" style={{ color: 'var(--gold-bright)' }}>
             {leverage}x ({marginMode.toUpperCase()})
           </span>
@@ -245,7 +251,10 @@ export function OrderPanel({
           </strong>
         </div>
         <div>
-          <span>Est. Liq (L / S)</span>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            Est. Liq (L / S)
+            <HelpTip text="Liquidation price is where losses use up your margin and the trade closes automatically. Lower leverage pushes this price further away." />
+          </span>
           <strong>
             {marginMode === 'cross'
               ? 'Shared pool'
@@ -273,6 +282,26 @@ export function OrderPanel({
         >
           {orderType === 'market' ? 'Open Short' : 'Limit Short'}
         </button>
+      </div>
+
+      <div className="beginner-guide-box">
+        <button
+          type="button"
+          className="beginner-guide-toggle"
+          onClick={() => setShowGuide((v) => !v)}
+        >
+          <span>New to leverage? Plain-English guide</span>
+          <span>{showGuide ? 'Hide' : 'Show'}</span>
+        </button>
+        {showGuide && (
+          <ul className="beginner-guide-list">
+            <li><strong>Long (Green) / Short (Red):</strong> Bet price goes UP (Long) or DOWN (Short).</li>
+            <li><strong>Leverage:</strong> Lets a smaller deposit control a bigger trade — gains <em>and</em> losses move faster.</li>
+            <li><strong>Isolated vs Cross:</strong> Isolated risks only that one trade's deposit. Cross shares your whole balance across all cross trades.</li>
+            <li><strong>Moving leverage on an open trade:</strong> Lowering it <em>adds more USDT</em> from your balance (safer liquidation). Raising it <em>frees USDT</em> back (riskier liquidation).</li>
+            <li><strong>Liquidation:</strong> If price hits the liquidation line, the trade auto-closes so your balance never goes below zero.</li>
+          </ul>
+        )}
       </div>
     </div>
   );

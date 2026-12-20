@@ -1,15 +1,17 @@
 import express from 'express';
-import { INSTRUMENTS, getInstrument, type InstrumentConfig } from '../src/config/instruments';
+import { ENGINE_PARAMS, INSTRUMENTS, getInstrument, type InstrumentConfig } from '../src/config/instruments';
 import {
   adjustLeverage,
   cancelLimitOrder,
   closePosition,
+  createBook,
   getBookSummary,
   openMarketOrder,
   placeLimitOrder,
   processMarkPrices,
 } from '../src/engine/engine';
-import type { MarginMode, MarkPriceMap, Side } from '../src/engine/types';
+import type { BookState, MarginMode, MarkPriceMap, Side } from '../src/engine/types';
+import { createSessionToken, extractBearerToken, hashPin, verifyPin } from './auth';
 import type { ExchangeDb } from './db';
 
 const INSTRUMENTS_BY_SYMBOL: Record<string, InstrumentConfig> = Object.fromEntries(
@@ -24,6 +26,52 @@ function parseMode(v: unknown): MarginMode | null {
   return v === 'isolated' || v === 'cross' ? v : null;
 }
 
+function slugBookId(name: string): string {
+  const clean = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) || 'player';
+  return `human-${clean}-${Date.now().toString(36)}`;
+}
+
+function buildScoreboard(db: ExchangeDb, markPrices: MarkPriceMap) {
+  const rows = db.listBooks().map((b) => {
+    const s = getBookSummary(b, markPrices);
+    return {
+      id: b.id,
+      displayName: b.displayName,
+      kind: b.kind,
+      walletBalance: s.walletBalance,
+      realizedPnL: b.realizedPnL,
+      openUPnL: s.totalUPnL,
+      totalEquity: s.totalEquity,
+      availableBalance: s.availableBalance,
+      openPositionCount: s.openPositionCount,
+      openOrderCount: s.openOrderCount,
+    };
+  });
+
+  rows.sort((a, b) => Number(b.totalEquity) - Number(a.totalEquity));
+  return rows.map((r, idx) => ({ rank: idx + 1, ...r }));
+}
+
+function requireHumanAuth(
+  req: express.Request,
+  res: express.Response,
+  db: ExchangeDb,
+  book: BookState
+): boolean {
+  if (book.kind !== 'human') return true;
+  const token = extractBearerToken(req.headers.authorization);
+  if (!token) {
+    res.status(401).json({ ok: false, code: 'AUTH_REQUIRED', error: `Sign in as "${book.displayName}" to trade on this book.` });
+    return false;
+  }
+  const sessionBookId = db.getBookIdBySession(token);
+  if (!sessionBookId || sessionBookId !== book.id) {
+    res.status(403).json({ ok: false, code: 'FORBIDDEN', error: `You do not have permission to modify "${book.displayName}".` });
+    return false;
+  }
+  return true;
+}
+
 export function createApiApp(db: ExchangeDb): express.Express {
   const app = express();
   app.use(express.json());
@@ -32,6 +80,95 @@ export function createApiApp(db: ExchangeDb): express.Express {
     res.json({ ok: true, service: 'war-cove-exchange-api' });
   });
 
+  // ---- Auth (display name + salted PIN hash ONLY; no email/PII) ----
+  app.post('/api/auth/register', (req, res) => {
+    const rawName = typeof req.body?.displayName === 'string' ? req.body.displayName.trim() : '';
+    const rawPin = typeof req.body?.pin === 'string' ? req.body.pin : '';
+
+    if (rawName.length < 2 || rawName.length > 24) {
+      res.status(400).json({ ok: false, error: 'Display name must be 2–24 characters.' });
+      return;
+    }
+    if (rawPin.length < 4 || rawPin.length > 32) {
+      res.status(400).json({ ok: false, error: 'PIN / password must be 4–32 characters.' });
+      return;
+    }
+    if (db.getBookRowByName(rawName)) {
+      res.status(409).json({ ok: false, error: `Display name "${rawName}" is already taken.` });
+      return;
+    }
+
+    const id = slugBookId(rawName);
+    const book = createBook(id, rawName, 'human', ENGINE_PARAMS.startingBalanceUsdt);
+    const pinHash = hashPin(rawPin);
+    db.createHumanBook(book, pinHash);
+
+    const token = createSessionToken();
+    db.createSession(token, book.id);
+    res.status(201).json({ ok: true, token, book });
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    const rawName = typeof req.body?.displayName === 'string' ? req.body.displayName.trim() : '';
+    const rawPin = typeof req.body?.pin === 'string' ? req.body.pin : '';
+
+    if (!rawName || !rawPin) {
+      res.status(400).json({ ok: false, error: 'Enter both display name and PIN.' });
+      return;
+    }
+    const row = db.getBookRowByName(rawName);
+    if (!row || row.kind !== 'human' || !row.pin_hash) {
+      res.status(401).json({ ok: false, error: 'Invalid display name or PIN.' });
+      return;
+    }
+    if (!verifyPin(rawPin, row.pin_hash)) {
+      res.status(401).json({ ok: false, error: 'Invalid display name or PIN.' });
+      return;
+    }
+
+    const token = createSessionToken();
+    db.createSession(token, row.id);
+    const book = JSON.parse(row.state_json) as BookState;
+    res.json({ ok: true, token, book });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const token = extractBearerToken(req.headers.authorization);
+    if (token) db.deleteSession(token);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/auth/me', (req, res) => {
+    const token = extractBearerToken(req.headers.authorization);
+    if (!token) {
+      res.status(401).json({ ok: false, error: 'Not signed in.' });
+      return;
+    }
+    const bookId = db.getBookIdBySession(token);
+    if (!bookId) {
+      res.status(401).json({ ok: false, error: 'Session expired.' });
+      return;
+    }
+    const book = db.getBook(bookId);
+    if (!book) {
+      res.status(401).json({ ok: false, error: 'Book not found.' });
+      return;
+    }
+    res.json({ ok: true, book });
+  });
+
+  // ---- Unified Scoreboard (all 6 AI books + all registered human books) ----
+  app.get('/api/scoreboard', (_req, res) => {
+    res.json({ ok: true, entries: buildScoreboard(db, {}) });
+  });
+
+  app.post('/api/scoreboard', (req, res) => {
+    const markPrices: MarkPriceMap =
+      req.body?.markPrices && typeof req.body.markPrices === 'object' ? req.body.markPrices : {};
+    res.json({ ok: true, entries: buildScoreboard(db, markPrices) });
+  });
+
+  // ---- Books & Trading ----
   app.get('/api/books', (_req, res) => {
     const books = db.listBooks().map((b) => ({
       id: b.id,
@@ -60,6 +197,8 @@ export function createApiApp(db: ExchangeDb): express.Express {
       res.status(404).json({ ok: false, error: 'Book not found.' });
       return;
     }
+    if (!requireHumanAuth(req, res, db, book)) return;
+
     const { symbol, side, mode, qty, price, leverage } = req.body ?? {};
     const inst = typeof symbol === 'string' ? getInstrument(symbol) : undefined;
     const validSide = parseSide(side);
@@ -95,6 +234,8 @@ export function createApiApp(db: ExchangeDb): express.Express {
       res.status(404).json({ ok: false, error: 'Book not found.' });
       return;
     }
+    if (!requireHumanAuth(req, res, db, book)) return;
+
     const { symbol, side, mode, qty, price, leverage } = req.body ?? {};
     const inst = typeof symbol === 'string' ? getInstrument(symbol) : undefined;
     const validSide = parseSide(side);
@@ -130,6 +271,8 @@ export function createApiApp(db: ExchangeDb): express.Express {
       res.status(404).json({ ok: false, error: 'Book not found.' });
       return;
     }
+    if (!requireHumanAuth(req, res, db, book)) return;
+
     const result = cancelLimitOrder(book, req.params.orderId);
     if (!result.ok) {
       res.status(404).json({ ok: false, code: result.code, error: result.error, book: result.book });
@@ -145,6 +288,8 @@ export function createApiApp(db: ExchangeDb): express.Express {
       res.status(404).json({ ok: false, error: 'Book not found.' });
       return;
     }
+    if (!requireHumanAuth(req, res, db, book)) return;
+
     const pos = book.positions.find((p) => p.id === req.params.positionId);
     if (!pos) {
       res.status(404).json({ ok: false, code: 'POSITION_NOT_FOUND', error: 'Position not found.' });
@@ -175,6 +320,8 @@ export function createApiApp(db: ExchangeDb): express.Express {
       res.status(404).json({ ok: false, error: 'Book not found.' });
       return;
     }
+    if (!requireHumanAuth(req, res, db, book)) return;
+
     const { closePrice, qty } = req.body ?? {};
     const result = closePosition(book, req.params.positionId, closePrice, qty);
     if (!result.ok) {
