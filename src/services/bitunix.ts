@@ -6,6 +6,7 @@ import { getCandleBucketSec, TIMEFRAMES, type OhlcCandle, type Timeframe } from 
  */
 const REST_BASE = '/bitunix-api/api/v1/futures/market';
 const WS_URL = 'wss://fapi.bitunix.com/public/';
+const IS_STATIC_PAGES = import.meta.env.VITE_STATIC_PAGES === 'true';
 
 export interface TickerSnapshot {
   symbol: string;
@@ -108,6 +109,7 @@ async function fetchJson<T>(url: string): Promise<T> {
 }
 
 export async function fetchTickers(symbols: readonly string[]): Promise<TickerSnapshot[]> {
+  if (IS_STATIC_PAGES) return []; // live WebSocket populates all 5 tickers directly
   const qs = encodeURIComponent(symbols.join(','));
   const rows = await fetchJson<RawTicker[]>(`${REST_BASE}/tickers?symbols=${qs}`);
   return rows.map((r) => {
@@ -128,7 +130,8 @@ export async function fetchTickers(symbols: readonly string[]): Promise<TickerSn
   });
 }
 
-export async function fetchDepth(symbol: string, limit = 15): Promise<OrderBookSnapshot> {
+export async function fetchDepth(symbol: string, limit = 15): Promise<OrderBookSnapshot | null> {
+  if (IS_STATIC_PAGES) return null; // live WebSocket depth_book15 populates directly
   const data = await fetchJson<RawDepth>(`${REST_BASE}/depth?symbol=${encodeURIComponent(symbol)}&limit=${limit}`);
   return normalizeBook(symbol, data.asks ?? [], data.bids ?? [], limit);
 }
@@ -138,6 +141,14 @@ export async function fetchDepth(symbol: string, limit = 15): Promise<OrderBookS
  * Bitunix returns newest-first with max 200 candles per call; paginate backwards via `endTime`.
  */
 export async function fetchKlines(symbol: string, tf: Timeframe): Promise<OhlcCandle[]> {
+  if (IS_STATIC_PAGES) {
+    // Load build-time Bitunix public snapshot JSON (same-origin, zero CORS issues)
+    // Live developing candle continues streaming directly from wss://fapi.bitunix.com/public/
+    const snapUrl = `${import.meta.env.BASE_URL}data/klines/${symbol}_${tf}.json`;
+    const res = await fetch(snapUrl);
+    if (!res.ok) throw new Error(`Snapshot HTTP ${res.status} for ${symbol} ${tf}`);
+    return (await res.json()) as OhlcCandle[];
+  }
   const spec = TIMEFRAMES.find((t) => t.id === tf);
   if (!spec) throw new Error(`Unsupported timeframe: ${tf}`);
 

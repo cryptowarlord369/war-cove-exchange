@@ -209,7 +209,7 @@ export default function App() {
     setOrderBook(null);
     fetchDepth(symbol, 15)
       .then((book) => {
-        if (!cancelled) setOrderBook(book);
+        if (!cancelled && book) setOrderBook(book);
       })
       .catch(() => {
         // WS depth_book15 will populate live book

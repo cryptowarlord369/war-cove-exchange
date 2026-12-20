@@ -1,4 +1,7 @@
 import type { BookState, BookSummary, MarginMode, MarkPriceMap, OpenOrder, Position, Side } from '../engine/types';
+import { localDemoApi } from './localDemoApi';
+
+export const IS_STATIC_PAGES = import.meta.env.VITE_STATIC_PAGES === 'true';
 
 export interface BookListItem {
   id: string;
@@ -64,6 +67,11 @@ export async function registerPlayer(
   displayName: string,
   pin: string
 ): Promise<{ token: string; book: BookState }> {
+  if (IS_STATIC_PAGES) {
+    const res = await localDemoApi.registerPlayer(displayName, pin);
+    setStoredToken(res.token);
+    return res;
+  }
   const res = await req<{ ok: true; token: string; book: BookState }>('/api/auth/register', {
     method: 'POST',
     body: JSON.stringify({ displayName, pin }),
@@ -76,6 +84,11 @@ export async function loginPlayer(
   displayName: string,
   pin: string
 ): Promise<{ token: string; book: BookState }> {
+  if (IS_STATIC_PAGES) {
+    const res = await localDemoApi.loginPlayer(displayName, pin);
+    setStoredToken(res.token);
+    return res;
+  }
   const res = await req<{ ok: true; token: string; book: BookState }>('/api/auth/login', {
     method: 'POST',
     body: JSON.stringify({ displayName, pin }),
@@ -85,6 +98,11 @@ export async function loginPlayer(
 }
 
 export async function logoutPlayer(): Promise<void> {
+  if (IS_STATIC_PAGES) {
+    await localDemoApi.logoutPlayer();
+    setStoredToken(null);
+    return;
+  }
   try {
     await req('/api/auth/logout', { method: 'POST' });
   } catch {
@@ -94,6 +112,7 @@ export async function logoutPlayer(): Promise<void> {
 }
 
 export async function fetchSessionBook(): Promise<BookState | null> {
+  if (IS_STATIC_PAGES) return localDemoApi.fetchSessionBook();
   if (!getStoredToken()) return null;
   try {
     const res = await req<{ ok: true; book: BookState }>('/api/auth/me');
@@ -105,6 +124,7 @@ export async function fetchSessionBook(): Promise<BookState | null> {
 }
 
 export async function fetchScoreboard(markPrices: MarkPriceMap): Promise<ScoreboardEntry[]> {
+  if (IS_STATIC_PAGES) return localDemoApi.fetchScoreboard(markPrices);
   const res = await req<{ ok: true; entries: ScoreboardEntry[] }>('/api/scoreboard', {
     method: 'POST',
     body: JSON.stringify({ markPrices }),
@@ -113,11 +133,13 @@ export async function fetchScoreboard(markPrices: MarkPriceMap): Promise<Scorebo
 }
 
 export async function listBooks(): Promise<BookListItem[]> {
+  if (IS_STATIC_PAGES) return localDemoApi.listBooks();
   const res = await req<{ books: BookListItem[] }>('/api/books');
   return res.books;
 }
 
 export async function fetchBook(bookId: string): Promise<BookState> {
+  if (IS_STATIC_PAGES) return localDemoApi.fetchBook(bookId);
   const res = await req<{ ok: true; book: BookState }>(`/api/books/${encodeURIComponent(bookId)}`);
   return res.book;
 }
@@ -126,6 +148,7 @@ export async function submitMarketOrder(
   bookId: string,
   payload: { symbol: string; side: Side; mode: MarginMode; qty: string; price: string; leverage: number }
 ): Promise<{ book: BookState; position: Position }> {
+  if (IS_STATIC_PAGES) return localDemoApi.submitMarketOrder(bookId, payload);
   return req(`/api/books/${encodeURIComponent(bookId)}/orders/market`, {
     method: 'POST',
     body: JSON.stringify(payload),
@@ -136,6 +159,7 @@ export async function submitLimitOrder(
   bookId: string,
   payload: { symbol: string; side: Side; mode: MarginMode; qty: string; price: string; leverage: number }
 ): Promise<{ book: BookState; order: OpenOrder }> {
+  if (IS_STATIC_PAGES) return localDemoApi.submitLimitOrder(bookId, payload);
   return req(`/api/books/${encodeURIComponent(bookId)}/orders/limit`, {
     method: 'POST',
     body: JSON.stringify(payload),
@@ -146,6 +170,7 @@ export async function cancelOrder(
   bookId: string,
   orderId: string
 ): Promise<{ book: BookState; cancelledOrder: OpenOrder }> {
+  if (IS_STATIC_PAGES) return localDemoApi.cancelOrder(bookId, orderId);
   return req(`/api/books/${encodeURIComponent(bookId)}/orders/${encodeURIComponent(orderId)}`, {
     method: 'DELETE',
   });
@@ -167,6 +192,7 @@ export async function adjustPositionLeverage(
     newLiqPrice: string | null;
   };
 }> {
+  if (IS_STATIC_PAGES) return localDemoApi.adjustPositionLeverage(bookId, positionId, payload);
   return req(`/api/books/${encodeURIComponent(bookId)}/positions/${encodeURIComponent(positionId)}/leverage`, {
     method: 'POST',
     body: JSON.stringify(payload),
@@ -181,6 +207,7 @@ export async function closePositionApi(
   book: BookState;
   closed: { realizedPnL: string; closedQty: string; releasedMargin: string };
 }> {
+  if (IS_STATIC_PAGES) return localDemoApi.closePositionApi(bookId, positionId, payload);
   return req(`/api/books/${encodeURIComponent(bookId)}/positions/${encodeURIComponent(positionId)}/close`, {
     method: 'POST',
     body: JSON.stringify(payload),
@@ -197,6 +224,7 @@ export async function syncMarkPrices(
   liquidatedIsolatedIds: string[];
   liquidatedCrossIds: string[];
 }> {
+  if (IS_STATIC_PAGES) return localDemoApi.syncMarkPrices(bookId, markPrices);
   return req(`/api/books/${encodeURIComponent(bookId)}/marks`, {
     method: 'POST',
     body: JSON.stringify({ markPrices }),

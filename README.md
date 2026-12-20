@@ -2,7 +2,7 @@
 
 A Bitunix-inspired, obsidian-and-gold **paper trading exchange** built with simulated funds only (USDT everywhere — no sats, no real money, no exchange trading keys).
 
-> **Note on GitHub Pages preview:** GitHub Pages hosts the static frontend build (`dist/`) only. On static Pages, the live Bitunix WebSocket feeds (`wss://fapi.bitunix.com/public/`), Engine Check calculator, and UI load directly, while the REST historical-candle CORS proxy (`/bitunix-api`) and local Node/SQLite trading/PIN-auth API (`/api`) require running the local server (`npm run server`) or hosting the backend in a later phase.
+> **GitHub Pages live preview:** Runs the full interactive WAR COVE EXCHANGE directly in your browser using the exact `src/engine/` margin engine, build-time **Bitunix public historical candle snapshots** (`scripts/fetch-bitunix-history.mjs`), live **Bitunix public WebSocket** feeds (`wss://fapi.bitunix.com/public/`), and `localStorage` persistence per browser (with WebCrypto salted PIN hashing). For shared multi-user SQLite persistence and live server-proxied REST klines, run locally with `npm run server` + `npm run dev`.
 
 ## Locked v1 Rules
 - **Simulated funds only:** Every book (6 AI house books + registered human players) starts at **10,000.00 USDT**.

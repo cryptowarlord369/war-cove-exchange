@@ -27,9 +27,12 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci
+      - name: Fetch Bitunix public historical klines snapshot
+        run: node scripts/fetch-bitunix-history.mjs
       - name: Build static site
         env:
           GITHUB_PAGES: 'true'
+          VITE_STATIC_PAGES: 'true'
         run: npm run build
       - name: Setup Pages
         uses: actions/configure-pages@v5

@@ -1,5 +1,5 @@
 import { LogOut, Shield, Trophy, User, Wallet } from 'lucide-react';
-import type { BookListItem } from '../services/api';
+import { IS_STATIC_PAGES, type BookListItem } from '../services/api';
 
 interface HeaderProps {
   feedStatus: 'connecting' | 'live' | 'reconnecting' | 'error';
@@ -57,7 +57,7 @@ export function Header({
         <span className="wc-wordmark">WAR COVE EXCHANGE</span>
         <span className="wc-subtag">
           <Shield size={10} style={{ verticalAlign: '-1px', marginRight: 4 }} />
-          Paper · USDT
+          {IS_STATIC_PAGES ? 'Paper · Browser Save' : 'Paper · USDT'}
         </span>
       </div>
 
