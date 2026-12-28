@@ -161,14 +161,58 @@ describe('Phase 3 API + SQLite Persistence Integration', () => {
     expect(liqTick.book.walletBalance).toBe('9900.00000000');
   });
 
-  it('rejects leverage over instrument cap (51x on LTCUSDT)', async () => {
-    const res = await fetch(`${handle!.baseUrl}/api/books/ai-lyratrainee/orders/market`, {
+  it('allows 100x crypto leverage in both modes, rejects 101x, and exposes isolated-only /margin adjust', async () => {
+    const bookId = 'ai-lyratrainee';
+
+    const bad = await fetch(`${handle!.baseUrl}/api/books/${bookId}/orders/market`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ symbol: 'LTCUSDT', side: 'long', mode: 'isolated', qty: '1', price: '100', leverage: 51 }),
+      body: JSON.stringify({ symbol: 'LTCUSDT', side: 'long', mode: 'isolated', qty: '1', price: '100', leverage: 101 }),
     });
-    expect(res.status).toBe(400);
-    const json = await res.json();
-    expect(json.code).toBe('INVALID_LEVERAGE');
+    expect(bad.status).toBe(400);
+    expect((await bad.json()).code).toBe('INVALID_LEVERAGE');
+
+    const okIso = await fetch(`${handle!.baseUrl}/api/books/${bookId}/orders/market`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ symbol: 'LTCUSDT', side: 'long', mode: 'isolated', qty: '10', price: '100', leverage: 100 }),
+    });
+    expect(okIso.status).toBe(200);
+    const isoPosId = (await okIso.json()).position.id;
+
+    // Add +50 USDT to isolated position
+    const addM = await fetch(`${handle!.baseUrl}/api/books/${bookId}/positions/${isoPosId}/margin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ delta: '50', markPrice: '100' }),
+    });
+    expect(addM.status).toBe(200);
+    expect((await addM.json()).adjustment.newMargin).toBe('60.00000000');
+
+    // Reject reducing below MM (MM = 5.00; -56 leaves 4.00)
+    const badReduce = await fetch(`${handle!.baseUrl}/api/books/${bookId}/positions/${isoPosId}/margin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ delta: '-56', markPrice: '100' }),
+    });
+    expect(badReduce.status).toBe(400);
+    expect((await badReduce.json()).code).toBe('LIQUIDATION_RISK');
+
+    // Cross 100x allowed; manual /margin rejected on cross
+    const okCross = await fetch(`${handle!.baseUrl}/api/books/${bookId}/orders/market`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ symbol: 'LTCUSDT', side: 'short', mode: 'cross', qty: '10', price: '100', leverage: 100 }),
+    });
+    expect(okCross.status).toBe(200);
+    const crossPosId = (await okCross.json()).position.id;
+
+    const badCrossM = await fetch(`${handle!.baseUrl}/api/books/${bookId}/positions/${crossPosId}/margin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ delta: '50', markPrice: '100' }),
+    });
+    expect(badCrossM.status).toBe(400);
+    expect((await badCrossM.json()).code).toBe('INVALID_MODE');
   });
 });

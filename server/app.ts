@@ -2,6 +2,7 @@ import express from 'express';
 import { ENGINE_PARAMS, INSTRUMENTS, getInstrument, type InstrumentConfig } from '../src/config/instruments';
 import {
   adjustLeverage,
+  adjustPositionMargin,
   cancelLimitOrder,
   closePosition,
   createBook,
@@ -306,6 +307,31 @@ export function createApiApp(db: ExchangeDb): express.Express {
     const effectiveMark = markPrice ?? marks[pos.symbol] ?? pos.entryPrice;
 
     const result = adjustLeverage(book, pos.id, Number(newLeverage), effectiveMark, inst, marks);
+    if (!result.ok) {
+      res.status(400).json({ ok: false, code: result.code, error: result.error, book: result.book });
+      return;
+    }
+    db.saveBook(result.book);
+    res.json({ ok: true, book: result.book, adjustment: result.value });
+  });
+
+  app.post('/api/books/:id/positions/:positionId/margin', (req, res) => {
+    const book = db.getBook(req.params.id);
+    if (!book) {
+      res.status(404).json({ ok: false, error: 'Book not found.' });
+      return;
+    }
+    if (!requireHumanAuth(req, res, db, book)) return;
+
+    const pos = book.positions.find((p) => p.id === req.params.positionId);
+    if (!pos) {
+      res.status(404).json({ ok: false, code: 'POSITION_NOT_FOUND', error: 'Position not found.' });
+      return;
+    }
+
+    const { delta, markPrice } = req.body ?? {};
+    const effectiveMark = markPrice ?? pos.entryPrice;
+    const result = adjustPositionMargin(book, pos.id, delta, effectiveMark);
     if (!result.ok) {
       res.status(400).json({ ok: false, code: result.code, error: result.error, book: result.book });
       return;

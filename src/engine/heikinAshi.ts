@@ -10,16 +10,16 @@ export interface TimeframeSpec {
 }
 
 /**
- * Full timeframe ladder per BRIEF.md: Month / Week / Day / 6H / 1H / 3M.
+ * Full timeframe ladder ordered small to big: 3M, 1H, 6H, Day, Week, Month.
  * WS channel names verified directly against wss://fapi.bitunix.com/public/.
  */
 export const TIMEFRAMES: readonly TimeframeSpec[] = [
-  { id: '1M', label: 'Month', bitunixRestInterval: '1M', bitunixWsChannel: 'market_kline_1month', maxPages: null },
-  { id: '1w', label: 'Week', bitunixRestInterval: '1w', bitunixWsChannel: 'market_kline_1week', maxPages: null },
-  { id: '1d', label: 'Day', bitunixRestInterval: '1d', bitunixWsChannel: 'market_kline_1day', maxPages: 6 },
-  { id: '6h', label: '6H', bitunixRestInterval: '6h', bitunixWsChannel: 'market_kline_6h', maxPages: 5 },
-  { id: '1h', label: '1H', bitunixRestInterval: '1h', bitunixWsChannel: 'market_kline_60min', maxPages: 5 },
   { id: '3m', label: '3M', bitunixRestInterval: '3m', bitunixWsChannel: 'market_kline_3min', maxPages: 4 },
+  { id: '1h', label: '1H', bitunixRestInterval: '1h', bitunixWsChannel: 'market_kline_60min', maxPages: 5 },
+  { id: '6h', label: '6H', bitunixRestInterval: '6h', bitunixWsChannel: 'market_kline_6h', maxPages: 5 },
+  { id: '1d', label: 'Day', bitunixRestInterval: '1d', bitunixWsChannel: 'market_kline_1day', maxPages: 6 },
+  { id: '1w', label: 'Week', bitunixRestInterval: '1w', bitunixWsChannel: 'market_kline_1week', maxPages: null },
+  { id: '1M', label: 'Month', bitunixRestInterval: '1M', bitunixWsChannel: 'market_kline_1month', maxPages: null },
 ];
 
 export interface OhlcCandle {
@@ -56,6 +56,53 @@ export function getCandleBucketSec(eventTimeMs: number, tf: Timeframe): number {
   };
   const step = stepMap[tf];
   return Math.floor(sec / step) * step;
+}
+
+/**
+ * Compute the UTC close timestamp (ms) of the currently forming candle for `nowMs` and `tf`.
+ * Rolls forward immediately when `nowMs` reaches a boundary (so countdown resets at the new candle).
+ */
+export function getCandleCloseMs(nowMs: number, tf: Timeframe): number {
+  const d = new Date(nowMs);
+  if (tf === '1M') {
+    return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1);
+  }
+  if (tf === '1w') {
+    const day = d.getUTCDay(); // 0=Sun..6=Sat
+    const diffToMonday = day === 0 ? 6 : day - 1;
+    return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - diffToMonday + 7);
+  }
+  const stepMsMap: Record<Exclude<Timeframe, '1M' | '1w'>, number> = {
+    '1d': 86_400_000,
+    '6h': 21_600_000,
+    '1h': 3_600_000,
+    '3m': 180_000,
+  };
+  const stepMs = stepMsMap[tf];
+  return (Math.floor(nowMs / stepMs) + 1) * stepMs;
+}
+
+/**
+ * Format a remaining candle duration:
+ *   - under 1 hour: MM:SS
+ *   - under 1 day:  HH:MM:SS
+ *   - 1 day or more (Week/Month): Xd HH:MM:SS
+ */
+export function formatCandleCountdown(remainingMs: number): string {
+  const totalSec = Math.max(0, Math.floor(remainingMs / 1000));
+  const days = Math.floor(totalSec / 86_400);
+  const hours = Math.floor((totalSec % 86_400) / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+
+  if (days > 0) {
+    return `${days}d ${pad(hours)}:${pad(mins)}:${pad(secs)}`;
+  }
+  if (totalSec >= 3600) {
+    return `${pad(hours)}:${pad(mins)}:${pad(secs)}`;
+  }
+  return `${pad(mins)}:${pad(secs)}`;
 }
 
 function computeNextHa(raw: OhlcCandle, prevHa: OhlcCandle | null): OhlcCandle {

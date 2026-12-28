@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { getInstrument, type InstrumentConfig } from '../../config/instruments';
 import {
   adjustLeverage,
+  adjustPositionMargin,
   cancelLimitOrder,
   closePosition,
   createBook,
@@ -24,13 +25,13 @@ import type { BookState } from '../types';
 
 const LTC = getInstrument('LTCUSDT')!;
 const BTC = getInstrument('BTCUSDT')!;
-const MOCK_STOCK_20X: InstrumentConfig = {
+const MOCK_STOCK_10X: InstrumentConfig = {
   symbol: 'NVDAUSDT',
   baseAsset: 'NVDA',
   quoteAsset: 'USDT',
   assetClass: 'stock',
   minLeverage: 1,
-  maxLeverage: 20,
+  maxLeverage: 10,
   pricePrecision: 2,
   qtyPrecision: 2,
   minOrderQty: 0.1,
@@ -40,7 +41,7 @@ const MOCK_STOCK_20X: InstrumentConfig = {
 const INSTRUMENTS_MAP: Record<string, InstrumentConfig> = {
   LTCUSDT: LTC,
   BTCUSDT: BTC,
-  NVDAUSDT: MOCK_STOCK_20X,
+  NVDAUSDT: MOCK_STOCK_10X,
 };
 
 function assertExactInvariant(book: BookState, markPrices: Record<string, string | number> = {}) {
@@ -349,30 +350,199 @@ describe('WAR COVE Margin Engine — Required Math & Risk Tests', () => {
     }
   });
 
-  it('enforces per-instrument maxLeverage cap (50x crypto, 20x mock stock)', () => {
-    const book = createBook('cap', 'CapBook', 'human');
-    const badCrypto = openMarketOrder(
-      book,
-      { symbol: 'LTCUSDT', side: 'long', mode: 'isolated', qty: '1', price: '100', leverage: 51 },
-      LTC
-    );
-    expect(badCrypto.ok).toBe(false);
-    if (!badCrypto.ok) expect(badCrypto.code).toBe('INVALID_LEVERAGE');
+  it('(e) enforces per-instrument maxLeverage cap (100x crypto in both modes, 101x rejected; 10x mock stock, 11x rejected)', () => {
+    for (const mode of ['isolated', 'cross'] as const) {
+      const book = createBook(`cap-${mode}`, 'CapBook', 'human');
+      const okCrypto = openMarketOrder(
+        book,
+        { symbol: 'LTCUSDT', side: 'long', mode, qty: '1', price: '100', leverage: 100 },
+        LTC
+      );
+      expect(okCrypto.ok).toBe(true);
+      if (okCrypto.ok) {
+        expect(okCrypto.value.leverage).toBe(100);
+        expect(okCrypto.value.margin).toBe('1.00000000');
+        // Raising open position to 101x must fail
+        const badAdj = adjustLeverage(okCrypto.book, okCrypto.value.id, 101, '100', LTC);
+        expect(badAdj.ok).toBe(false);
+        if (!badAdj.ok) expect(badAdj.code).toBe('INVALID_LEVERAGE');
+      }
 
+      const badCrypto = openMarketOrder(
+        book,
+        { symbol: 'LTCUSDT', side: 'long', mode, qty: '1', price: '100', leverage: 101 },
+        LTC
+      );
+      expect(badCrypto.ok).toBe(false);
+      if (!badCrypto.ok) expect(badCrypto.code).toBe('INVALID_LEVERAGE');
+    }
+
+    const stockBook = createBook('cap-stock', 'StockBook', 'human');
     const badStock = openMarketOrder(
-      book,
-      { symbol: 'NVDAUSDT', side: 'long', mode: 'isolated', qty: '1', price: '100', leverage: 21 },
-      MOCK_STOCK_20X
+      stockBook,
+      { symbol: 'NVDAUSDT', side: 'long', mode: 'isolated', qty: '1', price: '100', leverage: 11 },
+      MOCK_STOCK_10X
     );
     expect(badStock.ok).toBe(false);
     if (!badStock.ok) expect(badStock.code).toBe('INVALID_LEVERAGE');
 
     const okStock = openMarketOrder(
-      book,
-      { symbol: 'NVDAUSDT', side: 'long', mode: 'isolated', qty: '1', price: '100', leverage: 20 },
-      MOCK_STOCK_20X
+      stockBook,
+      { symbol: 'NVDAUSDT', side: 'long', mode: 'isolated', qty: '1', price: '100', leverage: 10 },
+      MOCK_STOCK_10X
     );
     expect(okStock.ok).toBe(true);
+  });
+
+  it('(b) isolated manual add/reduce margin keeps qty, entry, and leverage unchanged, enforces MM floor, and blocks cross', () => {
+    let book = createBook('iso-m', 'IsoMarginBook', 'human');
+    const open = openMarketOrder(
+      book,
+      { symbol: 'LTCUSDT', side: 'long', mode: 'isolated', qty: '10', price: '100', leverage: 10 },
+      LTC
+    );
+    expect(open.ok).toBe(true);
+    if (!open.ok) return;
+    book = open.book;
+    const posId = open.value.id;
+
+    // Add +100 USDT -> margin 100 -> 200, avail 9900 -> 9800, liq 90.452261 -> 80.402010
+    const added = adjustPositionMargin(book, posId, '100', '100');
+    expect(added.ok).toBe(true);
+    if (!added.ok) return;
+    book = added.book;
+    expect(book.positions[0].qty).toBe('10.00000000');
+    expect(book.positions[0].entryPrice).toBe('100.00000000');
+    expect(book.positions[0].leverage).toBe(10); // Bitunix: unchanged
+    expect(book.positions[0].margin).toBe('200.00000000');
+    expect(new Decimal(added.value.oldLiqPrice!).toFixed(6)).toBe('90.452261');
+    expect(new Decimal(added.value.newLiqPrice!).toFixed(6)).toBe('80.402010');
+    expect(getBookSummary(book, { LTCUSDT: '100' }).availableBalance).toBe('9800.00000000');
+    assertExactInvariant(book, { LTCUSDT: '100' });
+
+    // Reduce -50 USDT -> margin 200 -> 150, avail 9800 -> 9850, liq 80.402010 -> 85.427136
+    const reduced = adjustPositionMargin(book, posId, '-50', '100');
+    expect(reduced.ok).toBe(true);
+    if (!reduced.ok) return;
+    book = reduced.book;
+    expect(book.positions[0].margin).toBe('150.00000000');
+    expect(new Decimal(reduced.value.newLiqPrice!).toFixed(6)).toBe('85.427136');
+    expect(getBookSummary(book, { LTCUSDT: '100' }).availableBalance).toBe('9850.00000000');
+    assertExactInvariant(book, { LTCUSDT: '100' });
+
+    // Later leverage change 10x -> 5x reconciles ΔM = 200 - 150 = +50 against stored margin exactly
+    const levChange = adjustLeverage(book, posId, 5, '100', LTC);
+    expect(levChange.ok).toBe(true);
+    if (!levChange.ok) return;
+    expect(levChange.value.marginDelta).toBe('50.00000000');
+    expect(levChange.value.newMargin).toBe('200.00000000');
+    expect(getBookSummary(levChange.book, { LTCUSDT: '100' }).availableBalance).toBe('9800.00000000');
+    assertExactInvariant(levChange.book, { LTCUSDT: '100' });
+
+    // Reject reduce below MM (MM = 0.005 * 1000 = 5.00 -> reducing -146 leaves 4.00 < 5.00)
+    const tooLow = adjustPositionMargin(book, posId, '-146', '100');
+    expect(tooLow.ok).toBe(false);
+    if (!tooLow.ok) expect(tooLow.code).toBe('LIQUIDATION_RISK');
+    expect(tooLow.book.positions[0].margin).toBe('150.00000000');
+
+    // Reject add > availableBalance
+    const tooHigh = adjustPositionMargin(book, posId, '9900', '100');
+    expect(tooHigh.ok).toBe(false);
+    if (!tooHigh.ok) expect(tooHigh.code).toBe('INSUFFICIENT_BALANCE');
+
+    // Reject on cross position
+    const cOpen = openMarketOrder(
+      book,
+      { symbol: 'BTCUSDT', side: 'long', mode: 'cross', qty: '0.1', price: '50000', leverage: 10 },
+      BTC
+    );
+    expect(cOpen.ok).toBe(true);
+    if (!cOpen.ok) return;
+    const crossAdj = adjustPositionMargin(cOpen.book, cOpen.value.id, '100', '50000');
+    expect(crossAdj.ok).toBe(false);
+    if (!crossAdj.ok) expect(crossAdj.code).toBe('INVALID_MODE');
+  });
+
+  it('(c) merges same-direction cross orders with new leverage recomputed margin and exact concrete cross liq fixture', () => {
+    // Part 1: Astra 10x + 20x merge rule
+    let book = createBook('merge-10-20', 'MergeBook', 'human');
+    const o1 = openMarketOrder(
+      book,
+      { symbol: 'LTCUSDT', side: 'long', mode: 'cross', qty: '10', price: '100', leverage: 10 },
+      LTC
+    );
+    expect(o1.ok).toBe(true);
+    if (!o1.ok) return;
+    book = o1.book;
+    expect(getBookSummary(book, { LTCUSDT: '100' }).availableBalance).toBe('9900.00000000');
+
+    // Add 10 LTC @ 120 at 20x -> totalNotional=2200, qty=20, entry=110, lev=20, margin=110, delta=+10
+    const o2 = openMarketOrder(
+      book,
+      { symbol: 'LTCUSDT', side: 'long', mode: 'cross', qty: '10', price: '120', leverage: 20 },
+      LTC
+    );
+    expect(o2.ok).toBe(true);
+    if (!o2.ok) return;
+    book = o2.book;
+    expect(book.positions).toHaveLength(1);
+    expect(book.positions[0].qty).toBe('20.00000000');
+    expect(book.positions[0].entryPrice).toBe('110.00000000');
+    expect(book.positions[0].leverage).toBe(20);
+    expect(book.positions[0].margin).toBe('110.00000000');
+    expect(getBookSummary(book, { LTCUSDT: '120' }).availableBalance).toBe('9890.00000000');
+    assertExactInvariant(book, { LTCUSDT: '120' });
+
+    // Opposite-direction short stays a separate Hedge Mode row
+    const opp = openMarketOrder(
+      book,
+      { symbol: 'LTCUSDT', side: 'short', mode: 'cross', qty: '5', price: '120', leverage: 10 },
+      LTC
+    );
+    expect(opp.ok).toBe(true);
+    if (!opp.ok) return;
+    expect(opp.book.positions).toHaveLength(2);
+
+    // Part 2: Concrete positive cross liquidation fixture
+    // 500 LTC @ 100 (10x -> margin 5000, avail 5000, liq 80.40201005)
+    // + 500 LTC @ 120 (20x -> qty 1000, entry 110, notional 110,000, margin 5500, avail 4500)
+    // Exact cross liq = (110,000 - 10,000) / (1000 * 0.995) = 100,000 / 995 = 100.50251256
+    let scaleBook = createBook('scale-cross', 'ScaleCross', 'human');
+    const s1 = openMarketOrder(
+      scaleBook,
+      { symbol: 'LTCUSDT', side: 'long', mode: 'cross', qty: '500', price: '100', leverage: 10 },
+      LTC
+    );
+    expect(s1.ok).toBe(true);
+    if (!s1.ok) return;
+    scaleBook = s1.book;
+    expect(getPositionViews(scaleBook, { LTCUSDT: '100' })[0].liqPrice).toBe('80.40201005');
+
+    const s2 = openMarketOrder(
+      scaleBook,
+      { symbol: 'LTCUSDT', side: 'long', mode: 'cross', qty: '500', price: '120', leverage: 20 },
+      LTC
+    );
+    expect(s2.ok).toBe(true);
+    if (!s2.ok) return;
+    scaleBook = s2.book;
+    expect(scaleBook.positions).toHaveLength(1);
+    expect(scaleBook.positions[0].qty).toBe('1000.00000000');
+    expect(scaleBook.positions[0].entryPrice).toBe('110.00000000');
+    expect(scaleBook.positions[0].leverage).toBe(20);
+    expect(scaleBook.positions[0].margin).toBe('5500.00000000');
+    expect(getBookSummary(scaleBook, { LTCUSDT: '120' }).availableBalance).toBe('4500.00000000');
+    expect(getPositionViews(scaleBook, { LTCUSDT: '120' })[0].liqPrice).toBe('100.50251256');
+    assertExactInvariant(scaleBook, { LTCUSDT: '120' });
+
+    // Reject merge when lower leverage requires more margin than availableBalance
+    const badMerge = openMarketOrder(
+      scaleBook,
+      { symbol: 'LTCUSDT', side: 'long', mode: 'cross', qty: '1', price: '120', leverage: 5 },
+      LTC
+    );
+    expect(badMerge.ok).toBe(false);
+    if (!badMerge.ok) expect(badMerge.code).toBe('INSUFFICIENT_BALANCE');
   });
 
   it('supports Hedge Mode (separate Long & Short rows, no netting), 1x long null liq, limit reserve/cancel/fill, and partial close', () => {

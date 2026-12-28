@@ -4,6 +4,7 @@ import { BottomTables } from './components/BottomTables';
 import { ChartPanel } from './components/ChartPanel';
 import { Header } from './components/Header';
 import { LeverageModal } from './components/LeverageModal';
+import { MarginAdjustModal } from './components/MarginAdjustModal';
 import { OrderBookPanel } from './components/OrderBookPanel';
 import { OrderPanel } from './components/OrderPanel';
 import { ScoreboardModal } from './components/ScoreboardModal';
@@ -14,6 +15,7 @@ import { toHeikinAshi, updateLiveHeikinAshi, type OhlcCandle, type Timeframe } f
 import type { BookState, MarginMode, MarkPriceMap, OrderType, PositionView, Side } from './engine/types';
 import {
   adjustPositionLeverage,
+  adjustPositionMarginApi,
   cancelOrder,
   closePositionApi,
   fetchBook,
@@ -64,6 +66,7 @@ export default function App() {
   const [pickedLimitPrice, setPickedLimitPrice] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [levModalPosId, setLevModalPosId] = useState<string | null>(null);
+  const [marginModalPosId, setMarginModalPosId] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastMsg | null>(null);
 
   const streamRef = useRef<BitunixPublicStream | null>(null);
@@ -305,6 +308,19 @@ export default function App() {
     [levModalPosId, positionViews]
   );
 
+  const marginModalPos: PositionView | null = useMemo(
+    () => (marginModalPosId ? positionViews.find((p) => p.id === marginModalPosId) ?? null : null),
+    [marginModalPosId, positionViews]
+  );
+
+  const openPositionsForSymbol = useMemo(
+    () =>
+      (activeBook?.positions ?? [])
+        .filter((p) => p.symbol === activeInstrument.symbol)
+        .map((p) => ({ side: p.side, mode: p.mode })),
+    [activeBook, activeInstrument.symbol]
+  );
+
   const activeTicker = tickers[activeInstrument.symbol];
 
   async function handleSubmitOrder(order: {
@@ -378,6 +394,31 @@ export default function App() {
       setLevModalPosId(null);
     } catch (err) {
       notify('error', err instanceof Error ? err.message : 'Leverage change rejected.');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleConfirmMarginAdjust(deltaUsdt: string) {
+    if (!activeBook || !marginModalPos) return;
+    setSubmitting(true);
+    try {
+      const mark = markMap[marginModalPos.symbol] ?? marginModalPos.markPrice;
+      const res = await adjustPositionMarginApi(activeBook.id, marginModalPos.id, {
+        delta: deltaUsdt,
+        markPrice: String(mark),
+      });
+      setActiveBook(res.book);
+      const d = Number(res.adjustment.marginDelta);
+      notify(
+        'success',
+        d > 0
+          ? `Added ${d.toFixed(2)} USDT margin to isolated position (qty & entry unchanged).`
+          : `Reduced ${Math.abs(d).toFixed(2)} USDT margin back to available balance.`
+      );
+      setMarginModalPosId(null);
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Margin adjustment rejected.');
     } finally {
       setSubmitting(false);
     }
@@ -488,6 +529,7 @@ export default function App() {
             book={activeBook}
             positionViews={positionViews}
             onAdjustLeverageClick={(pos) => setLevModalPosId(pos.id)}
+            onAdjustMarginClick={(pos) => setMarginModalPosId(pos.id)}
             onClosePosition={handleClosePosition}
             onCancelOrder={handleCancelOrder}
           />
@@ -506,6 +548,7 @@ export default function App() {
             markPrice={activeTicker?.markPrice}
             lastPrice={activeTicker?.lastPrice}
             availableBalance={bookSummary?.availableBalance ?? '10000'}
+            openPositionsForSymbol={openPositionsForSymbol}
             pickedLimitPrice={pickedLimitPrice}
             onClearedPickedPrice={() => setPickedLimitPrice(null)}
             submitting={submitting}
@@ -523,6 +566,18 @@ export default function App() {
           submitting={submitting}
           onClose={() => setLevModalPosId(null)}
           onConfirm={handleConfirmLeverage}
+        />
+      )}
+
+      {marginModalPos && (
+        <MarginAdjustModal
+          position={marginModalPos}
+          instrument={getInstrument(marginModalPos.symbol) ?? activeInstrument}
+          availableBalance={bookSummary?.availableBalance ?? '0'}
+          markPrice={String(markMap[marginModalPos.symbol] ?? marginModalPos.markPrice)}
+          submitting={submitting}
+          onClose={() => setMarginModalPosId(null)}
+          onConfirm={handleConfirmMarginAdjust}
         />
       )}
 

@@ -71,7 +71,7 @@ export function LeverageModal({
               onChange={(e) => setTargetLev(Number(e.target.value))}
             />
             <div className="lev-presets">
-              {[1, 5, 10, 20, 25, 50]
+              {[1, 5, 10, 20, 50, 75, 100]
                 .filter((v) => v <= instrument.maxLeverage)
                 .map((v) => (
                   <button

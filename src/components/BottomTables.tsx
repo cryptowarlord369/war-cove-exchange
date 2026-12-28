@@ -13,6 +13,7 @@ interface BottomTablesProps {
   book: BookState | null;
   positionViews: PositionView[];
   onAdjustLeverageClick: (pos: PositionView) => void;
+  onAdjustMarginClick: (pos: PositionView) => void;
   onClosePosition: (pos: PositionView, fraction?: number) => Promise<void>;
   onCancelOrder: (orderId: string) => Promise<void>;
 }
@@ -34,6 +35,7 @@ export function BottomTables({
   book,
   positionViews,
   onAdjustLeverageClick,
+  onAdjustMarginClick,
   onClosePosition,
   onCancelOrder,
 }: BottomTablesProps) {
@@ -118,7 +120,21 @@ export function BottomTables({
                           {p.leverage}x <SlidersHorizontal size={11} />
                         </button>
                       </td>
-                      <td>{Number(p.margin).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                      <td>
+                        <span className="margin-cell">
+                          {Number(p.margin).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          {p.mode === 'isolated' && (
+                            <button
+                              type="button"
+                              className="margin-edit-btn"
+                              onClick={() => onAdjustMarginClick(p)}
+                              title="Add or reduce isolated margin (qty & entry unchanged)"
+                            >
+                              ±
+                            </button>
+                          )}
+                        </span>
+                      </td>
                       <td style={{ color: p.liqPrice ? 'var(--gold-bright)' : 'var(--text-muted)' }}>
                         {p.liqPrice ? formatPrice(Number(p.liqPrice), inst.pricePrecision) : '—'}
                       </td>

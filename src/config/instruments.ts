@@ -7,7 +7,7 @@ export interface InstrumentConfig {
   baseAsset: string;
   /** Settlement quote asset — USDT everywhere */
   quoteAsset: 'USDT';
-  /** Instrument class; stocks arrive later on this same list at 20x-class cap */
+  /** Instrument class; stocks arrive later on this same list at 10x-class cap */
   assetClass: AssetClass;
   minLeverage: number;
   maxLeverage: number;
@@ -25,7 +25,7 @@ export interface InstrumentConfig {
 /**
  * Configurable instrument registry.
  * Never hard-code symbols or leverage caps anywhere in the engine or UI — read from this list.
- * V1: exactly five Bitunix USDT perpetual pairs (1x–50x).
+ * V1: exactly five Bitunix USDT perpetual pairs (1x–100x).
  */
 export const INSTRUMENTS: readonly InstrumentConfig[] = [
   {
@@ -34,7 +34,7 @@ export const INSTRUMENTS: readonly InstrumentConfig[] = [
     quoteAsset: 'USDT',
     assetClass: 'crypto',
     minLeverage: 1,
-    maxLeverage: 50,
+    maxLeverage: 100,
     pricePrecision: 2,
     qtyPrecision: 3,
     minOrderQty: 0.053,
@@ -47,7 +47,7 @@ export const INSTRUMENTS: readonly InstrumentConfig[] = [
     quoteAsset: 'USDT',
     assetClass: 'crypto',
     minLeverage: 1,
-    maxLeverage: 50,
+    maxLeverage: 100,
     pricePrecision: 1,
     qtyPrecision: 4,
     minOrderQty: 0.0001,
@@ -59,7 +59,7 @@ export const INSTRUMENTS: readonly InstrumentConfig[] = [
     quoteAsset: 'USDT',
     assetClass: 'crypto',
     minLeverage: 1,
-    maxLeverage: 50,
+    maxLeverage: 100,
     pricePrecision: 2,
     qtyPrecision: 3,
     minOrderQty: 0.003,
@@ -71,7 +71,7 @@ export const INSTRUMENTS: readonly InstrumentConfig[] = [
     quoteAsset: 'USDT',
     assetClass: 'crypto',
     minLeverage: 1,
-    maxLeverage: 50,
+    maxLeverage: 100,
     pricePrecision: 2,
     qtyPrecision: 2,
     minOrderQty: 0.1,
@@ -83,7 +83,7 @@ export const INSTRUMENTS: readonly InstrumentConfig[] = [
     quoteAsset: 'USDT',
     assetClass: 'crypto',
     minLeverage: 1,
-    maxLeverage: 50,
+    maxLeverage: 100,
     pricePrecision: 2,
     qtyPrecision: 2,
     minOrderQty: 0.01,

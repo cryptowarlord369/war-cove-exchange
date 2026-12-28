@@ -34,7 +34,8 @@ Bitunix's lime green is its main brand color. Ours is GOLD: gold takes every pla
 ## CHART
 - Heikin Ashi candles, the default and primary view, with the live developing candle.
 - Mouse-wheel zoom, drag to pan, pinch-zoom on touch screens.
-- Full timeframe ladder: Month / Week / Day / 6H / 1H / 3M.
+- Full timeframe ladder (small to big): 3M / 1H / 6H / Day / Week / Month.
+- Live candle close countdown next to the live price label on the right-hand price axis (`MM:SS` under 1h, `HH:MM:SS` under 1d, `Xd HH:MM:SS` for Week/Month), plus an `Auto` button resetting zoom/pan to the default view with the live forming candle visible.
 - Month candles need deep history — load all available history from the Bitunix public API.
 
 ## MARGIN & LEVERAGE — THE CORE OF THIS BUILD
@@ -42,7 +43,9 @@ Bitunix's lime green is its main brand color. Ours is GOLD: gold takes every pla
   - Isolated: only the margin assigned to that position is at risk for it.
   - Cross: all cross positions share the book's full balance (excluding margin walled off in isolated positions); liquidate when total cross equity (balance + all cross uPnL) falls to the total maintenance margin.
 - Maintenance margin rate: flat 0.5% of position notional, no tiers.
-- Leverage selectable at entry, capped per instrument (crypto range: 1x–50x; future stocks: 20x-class cap).
+- Leverage selectable at entry, capped per instrument (crypto range: 1x–100x; future stocks: 10x-class cap).
+- Isolated positions support manual add/reduce margin (cannot reduce below maintenance margin; quantity & entry unchanged). Cross positions have no manual add-margin control because the shared balance backs them.
+- Same-direction orders on an existing `(symbol, side, mode)` merge into that row (quantities add, size-weighted average entry, recalculated margin & liquidation). Opposite-direction Hedge Mode rows stay separate.
 - Trading fees: none (0%) in v1.
 - ADJUSTING LEVERAGE ON AN OPEN POSITION MOVES MARGIN, like a real exchange:
   - Lower the leverage → margin is ADDED from the book's available balance into the position; liquidation price moves AWAY.
@@ -53,7 +56,7 @@ Bitunix's lime green is its main brand color. Ours is GOLD: gold takes every pla
 ## ORDERS & BOOKS
 - Market and limit orders, long and short.
 - Multiple player books: the current Arena's six AI books PLUS registered human books (see PLAYERS section), all on one scoreboard — per-player balances, positions, realized/unrealized P&L.
-- Instruments: a configurable list with a per-instrument max-leverage cap, never hard-coded. V1 instruments are exactly five Bitunix USDT perpetual pairs: `LTCUSDT` (primary), `BTCUSDT`, `ETHUSDT`, `SOLUSDT`, `BNBUSDT` (1x–50x). Stocks arrive later on the same list, USDT-settled, at a 20x-class leverage cap.
+- Instruments: a configurable list with a per-instrument max-leverage cap, never hard-coded. V1 instruments are exactly five Bitunix USDT perpetual pairs: `LTCUSDT` (primary), `BTCUSDT`, `ETHUSDT`, `SOLUSDT`, `BNBUSDT` (1x–100x). Stocks arrive later on the same list, USDT-settled, at a 10x-class leverage cap.
 - Full position view per book: entry, mark, leverage, margin mode, assigned margin, liquidation price, uPnL.
 
 ## DATA

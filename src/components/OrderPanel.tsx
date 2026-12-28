@@ -10,6 +10,7 @@ interface OrderPanelProps {
   markPrice?: number;
   lastPrice?: number;
   availableBalance: string;
+  openPositionsForSymbol?: Array<{ side: Side; mode: MarginMode }>;
   pickedLimitPrice: string | null;
   onClearedPickedPrice: () => void;
   submitting: boolean;
@@ -28,6 +29,7 @@ export function OrderPanel({
   markPrice,
   lastPrice,
   availableBalance,
+  openPositionsForSymbol = [],
   pickedLimitPrice,
   onClearedPickedPrice,
   submitting,
@@ -58,6 +60,14 @@ export function OrderPanel({
     orderType === 'market'
       ? (markPrice && markPrice > 0 ? markPrice : lastPrice ?? 0)
       : Number(limitPrice) || 0;
+
+  const existingSidesForMode = useMemo(
+    () =>
+      openPositionsForSymbol
+        .filter((p) => p.mode === marginMode)
+        .map((p) => p.side),
+    [marginMode, openPositionsForSymbol]
+  );
 
   const availNum = Math.max(0, Number(availableBalance) || 0);
   const qtyNum = Number(sizeInput) || 0;
@@ -283,6 +293,13 @@ export function OrderPanel({
           {orderType === 'market' ? 'Open Short' : 'Limit Short'}
         </button>
       </div>
+
+      {existingSidesForMode.length > 0 && (
+        <div className="merge-hint">
+          Same-direction order merges into your existing{' '}
+          {existingSidesForMode.map((s) => s.toUpperCase()).join(' / ')} ({marginMode.toUpperCase()}) row (weighted avg entry, margin recalculated at {leverage}x).
+        </div>
+      )}
 
       <div className="beginner-guide-box">
         <button

@@ -11,7 +11,7 @@ A Bitunix-inspired, obsidian-and-gold **paper trading exchange** built with simu
 - **Cross margin:** Shares the book's full non-isolated balance; liquidates all cross positions together when total cross equity falls to total maintenance margin.
 - **Maintenance margin rate:** Flat **0.5%** (`0.005`), no tiers.
 - **Fees:** **0%** in v1.
-- **Instruments (`src/config/instruments.ts`):** Configurable list with per-instrument max leverage caps (never hard-coded). V1: `LTCUSDT` (primary), `BTCUSDT`, `ETHUSDT`, `SOLUSDT`, `BNBUSDT` (`1x–50x`; future stocks plug in at `20x`-class caps).
+- **Instruments (`src/config/instruments.ts`):** Configurable list with per-instrument max leverage caps (never hard-coded). V1: `LTCUSDT` (primary), `BTCUSDT`, `ETHUSDT`, `SOLUSDT`, `BNBUSDT` (`1x–100x`; future stocks plug in at `10x`-class caps).
 - **House AI books (`src/config/books.ts`):** `AstraTrainee`, `CWL_LyraTrainee`, `CWL_DaniTrainee`, `CWL_LexaTrainee`, `CWL_JettTrainee`, `CryptoWarLord369`.
 
 ## Local Development

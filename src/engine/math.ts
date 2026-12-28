@@ -1,6 +1,6 @@
 import Decimal from 'decimal.js';
 import { ENGINE_PARAMS, type InstrumentConfig } from '../config/instruments';
-import type { LeveragePreview, MarginMode, Position, Side } from './types';
+import type { LeveragePreview, MarginAdjustPreview, MarginMode, Position, Side } from './types';
 
 // Configure high precision decimal arithmetic for zero float drift
 Decimal.set({ precision: 40, rounding: Decimal.ROUND_HALF_UP });
@@ -230,6 +230,151 @@ export function calcLeverageChangePreview(
     oldMargin: fmt8(oldMargin),
     newMargin: fmt8(newMargin),
     marginDelta: fmt8(marginDelta),
+    oldLiqPrice,
+    newLiqPrice,
+    allowed: true,
+  };
+}
+
+/**
+ * Pure preview for manually adding or reducing margin on an ISOLATED position.
+ * Quantity, entry price, and displayed leverage setting stay unchanged (Bitunix behavior).
+ * Cross positions are rejected because the shared account balance already backs them.
+ */
+export function calcMarginAdjustPreview(
+  position: Pick<Position, 'symbol' | 'side' | 'mode' | 'qty' | 'entryPrice' | 'leverage' | 'margin'>,
+  deltaUsdt: string | number | Decimal,
+  markPrice: string | number | Decimal,
+  availableBalance: string | number | Decimal
+): MarginAdjustPreview {
+  const oldMargin = toDec(position.margin);
+  const q = toDec(position.qty);
+  const entry = toDec(position.entryPrice);
+  const mark = toDec(markPrice);
+  const avail = toDec(availableBalance);
+  const mm = calcMaintenanceMargin(q, mark);
+  const uPnL = calcUnrealizedPnL(position.side, q, entry, mark);
+  const oldLiq = calcIsolatedLiqPrice(position.side, q, entry, oldMargin);
+  const oldLiqPrice = oldLiq ? fmt8(oldLiq) : null;
+
+  const maxAddable = Decimal.max(DEC_ZERO, avail).toDecimalPlaces(8, Decimal.ROUND_DOWN);
+  // Floor: newMargin >= MM AND newMargin + uPnL > MM (strictly above MM at current mark)
+  const roomOverMmMargin = oldMargin.minus(mm);
+  const roomOverMmEquity = oldMargin.plus(uPnL).minus(mm);
+  const rawMaxReduce = Decimal.min(roomOverMmMargin, roomOverMmEquity);
+  const maxReducible = Decimal.max(DEC_ZERO, rawMaxReduce).toDecimalPlaces(8, Decimal.ROUND_DOWN);
+
+  if (position.mode !== 'isolated') {
+    return {
+      oldMargin: fmt8(oldMargin),
+      newMargin: fmt8(oldMargin),
+      marginDelta: fmt8(DEC_ZERO),
+      maintenanceMargin: fmt8(mm),
+      maxAddable: fmt8(DEC_ZERO),
+      maxReducible: fmt8(DEC_ZERO),
+      oldLiqPrice: null,
+      newLiqPrice: null,
+      allowed: false,
+      rejectCode: 'INVALID_MODE',
+      rejectReason: 'Cross positions share the full account balance; manual add/reduce margin is for isolated positions only.',
+    };
+  }
+
+  let delta: Decimal;
+  try {
+    delta = toDec(deltaUsdt).toDecimalPlaces(8, Decimal.ROUND_HALF_UP);
+  } catch {
+    return {
+      oldMargin: fmt8(oldMargin),
+      newMargin: fmt8(oldMargin),
+      marginDelta: fmt8(DEC_ZERO),
+      maintenanceMargin: fmt8(mm),
+      maxAddable: fmt8(maxAddable),
+      maxReducible: fmt8(maxReducible),
+      oldLiqPrice,
+      newLiqPrice: oldLiqPrice,
+      allowed: false,
+      rejectCode: 'INVALID_AMOUNT',
+      rejectReason: 'Enter a valid USDT amount.',
+    };
+  }
+
+  if (!delta.isFinite() || delta.eq(0)) {
+    return {
+      oldMargin: fmt8(oldMargin),
+      newMargin: fmt8(oldMargin),
+      marginDelta: fmt8(DEC_ZERO),
+      maintenanceMargin: fmt8(mm),
+      maxAddable: fmt8(maxAddable),
+      maxReducible: fmt8(maxReducible),
+      oldLiqPrice,
+      newLiqPrice: oldLiqPrice,
+      allowed: false,
+      rejectCode: 'NO_CHANGE',
+      rejectReason: 'Enter a non-zero margin adjustment amount.',
+    };
+  }
+
+  const newMargin = oldMargin.plus(delta);
+  const newLiq = newMargin.gt(0) ? calcIsolatedLiqPrice(position.side, q, entry, newMargin) : null;
+  const newLiqPrice = newLiq ? fmt8(newLiq) : null;
+
+  if (delta.gt(0) && delta.gt(avail)) {
+    return {
+      oldMargin: fmt8(oldMargin),
+      newMargin: fmt8(newMargin),
+      marginDelta: fmt8(delta),
+      maintenanceMargin: fmt8(mm),
+      maxAddable: fmt8(maxAddable),
+      maxReducible: fmt8(maxReducible),
+      oldLiqPrice,
+      newLiqPrice,
+      allowed: false,
+      rejectCode: 'INSUFFICIENT_BALANCE',
+      rejectReason: `Adding ${delta.toFixed(2)} USDT requires more than the ${avail.toFixed(2)} USDT available.`,
+    };
+  }
+
+  if (delta.lt(0)) {
+    if (newMargin.lte(0) || newMargin.lt(mm)) {
+      return {
+        oldMargin: fmt8(oldMargin),
+        newMargin: fmt8(newMargin),
+        marginDelta: fmt8(delta),
+        maintenanceMargin: fmt8(mm),
+        maxAddable: fmt8(maxAddable),
+        maxReducible: fmt8(maxReducible),
+        oldLiqPrice,
+        newLiqPrice,
+        allowed: false,
+        rejectCode: 'LIQUIDATION_RISK',
+        rejectReason: `Cannot reduce margin below maintenance margin (${mm.toFixed(2)} USDT). Max reducible: ${maxReducible.toFixed(2)} USDT.`,
+      };
+    }
+    if (newMargin.plus(uPnL).lte(mm)) {
+      return {
+        oldMargin: fmt8(oldMargin),
+        newMargin: fmt8(newMargin),
+        marginDelta: fmt8(delta),
+        maintenanceMargin: fmt8(mm),
+        maxAddable: fmt8(maxAddable),
+        maxReducible: fmt8(maxReducible),
+        oldLiqPrice,
+        newLiqPrice,
+        allowed: false,
+        rejectCode: 'LIQUIDATION_RISK',
+        rejectReason: `Reducing by ${delta.abs().toFixed(2)} USDT would drop margin + uPnL at or below maintenance margin (${mm.toFixed(2)} USDT). Max reducible: ${maxReducible.toFixed(2)} USDT.`,
+      };
+    }
+  }
+
+  return {
+    oldMargin: fmt8(oldMargin),
+    newMargin: fmt8(newMargin),
+    marginDelta: fmt8(delta),
+    maintenanceMargin: fmt8(mm),
+    maxAddable: fmt8(maxAddable),
+    maxReducible: fmt8(maxReducible),
     oldLiqPrice,
     newLiqPrice,
     allowed: true,

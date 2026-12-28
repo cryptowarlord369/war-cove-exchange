@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { getCandleBucketSec, toHeikinAshi, updateLiveHeikinAshi, type OhlcCandle } from '../heikinAshi';
+import {
+  TIMEFRAMES,
+  formatCandleCountdown,
+  getCandleBucketSec,
+  getCandleCloseMs,
+  toHeikinAshi,
+  updateLiveHeikinAshi,
+  type OhlcCandle,
+} from '../heikinAshi';
 
 describe('Heikin Ashi transform', () => {
   it('returns empty array for empty input', () => {
@@ -74,5 +82,40 @@ describe('Heikin Ashi transform', () => {
     expect(getCandleBucketSec(ms, '6h')).toBe(Date.UTC(2026, 11, 19, 18, 0, 0) / 1000);
     expect(getCandleBucketSec(ms, '1h')).toBe(Date.UTC(2026, 11, 19, 18, 0, 0) / 1000);
     expect(getCandleBucketSec(ms, '3m')).toBe(Date.UTC(2026, 11, 19, 18, 33, 0) / 1000);
+  });
+
+  it('orders timeframes strictly small to big: 3M, 1H, 6H, Day, Week, Month', () => {
+    expect(TIMEFRAMES.map((t) => t.id)).toEqual(['3m', '1h', '6h', '1d', '1w', '1M']);
+    expect(TIMEFRAMES.map((t) => t.label)).toEqual(['3M', '1H', '6H', 'Day', 'Week', 'Month']);
+  });
+
+  it('(d) computes exact UTC candle close countdown and rolls over at boundary', () => {
+    // 2026-12-19T18:34:12Z (Saturday)
+    const now = Date.UTC(2026, 11, 19, 18, 34, 12);
+
+    expect(getCandleCloseMs(now, '3m')).toBe(Date.UTC(2026, 11, 19, 18, 36, 0));
+    expect(formatCandleCountdown(getCandleCloseMs(now, '3m') - now)).toBe('01:48');
+
+    expect(getCandleCloseMs(now, '1h')).toBe(Date.UTC(2026, 11, 19, 19, 0, 0));
+    expect(formatCandleCountdown(getCandleCloseMs(now, '1h') - now)).toBe('25:48');
+
+    expect(getCandleCloseMs(now, '6h')).toBe(Date.UTC(2026, 11, 20, 0, 0, 0));
+    expect(formatCandleCountdown(getCandleCloseMs(now, '6h') - now)).toBe('05:25:48');
+
+    expect(getCandleCloseMs(now, '1d')).toBe(Date.UTC(2026, 11, 20, 0, 0, 0));
+    expect(formatCandleCountdown(getCandleCloseMs(now, '1d') - now)).toBe('05:25:48');
+
+    // Monday 2026-12-21T00:00:00Z
+    expect(getCandleCloseMs(now, '1w')).toBe(Date.UTC(2026, 11, 21, 0, 0, 0));
+    expect(formatCandleCountdown(getCandleCloseMs(now, '1w') - now)).toBe('1d 05:25:48');
+
+    // 2027-01-01T00:00:00Z
+    expect(getCandleCloseMs(now, '1M')).toBe(Date.UTC(2027, 0, 1, 0, 0, 0));
+    expect(formatCandleCountdown(getCandleCloseMs(now, '1M') - now)).toBe('12d 05:25:48');
+
+    // Boundary rollover: at 18:36:00Z, 3m resets to 18:39:00Z (03:00)
+    const boundary = Date.UTC(2026, 11, 19, 18, 36, 0);
+    expect(getCandleCloseMs(boundary, '3m')).toBe(Date.UTC(2026, 11, 19, 18, 39, 0));
+    expect(formatCandleCountdown(getCandleCloseMs(boundary, '3m') - boundary)).toBe('03:00');
   });
 });

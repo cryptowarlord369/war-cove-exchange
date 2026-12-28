@@ -66,6 +66,7 @@ export type LedgerEventType =
   | 'close'
   | 'partial_close'
   | 'leverage_adjust'
+  | 'margin_adjust'
   | 'order_reserve'
   | 'order_cancel'
   | 'order_fill'
@@ -147,9 +148,26 @@ export interface LeveragePreview {
   rejectReason?: string;
 }
 
+export interface MarginAdjustPreview {
+  oldMargin: string;
+  newMargin: string;
+  /** Positive = adds from availableBalance; negative = releases to availableBalance */
+  marginDelta: string;
+  maintenanceMargin: string;
+  maxAddable: string;
+  maxReducible: string;
+  oldLiqPrice: string | null;
+  newLiqPrice: string | null;
+  allowed: boolean;
+  rejectCode?: EngineErrorCode;
+  rejectReason?: string;
+}
+
 export type EngineErrorCode =
   | 'INVALID_QTY'
   | 'INVALID_PRICE'
+  | 'INVALID_AMOUNT'
+  | 'INVALID_MODE'
   | 'INVALID_LEVERAGE'
   | 'INSUFFICIENT_BALANCE'
   | 'LIQUIDATION_RISK'

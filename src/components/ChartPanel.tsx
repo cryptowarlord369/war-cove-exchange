@@ -10,7 +10,13 @@ import {
   type UTCTimestamp,
 } from 'lightweight-charts';
 import type { InstrumentConfig } from '../config/instruments';
-import { TIMEFRAMES, type OhlcCandle, type Timeframe } from '../engine/heikinAshi';
+import {
+  TIMEFRAMES,
+  formatCandleCountdown,
+  getCandleCloseMs,
+  type OhlcCandle,
+  type Timeframe,
+} from '../engine/heikinAshi';
 import { formatDateUtc, formatPrice } from '../utils/format';
 
 interface ChartPanelProps {
@@ -49,6 +55,46 @@ export function ChartPanel({
   const chartRef = useRef<IChartApi | null>(null);
   const seriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
   const [hovered, setHovered] = useState<OhlcCandle | null>(null);
+  const [countdown, setCountdown] = useState<string>(() =>
+    formatCandleCountdown(getCandleCloseMs(Date.now(), timeframe) - Date.now())
+  );
+  const [axisPos, setAxisPos] = useState<{ top: number; width: number } | null>(null);
+  const liveCloseRef = useRef<number | null>(null);
+
+  const resetChartView = () => {
+    const chart = chartRef.current;
+    if (!chart || candles.length === 0) return;
+    chart.priceScale('right').applyOptions({ autoScale: true });
+    if (timeframe === '1M' || timeframe === '1w' || candles.length <= 120) {
+      chart.timeScale().fitContent();
+    } else {
+      chart.timeScale().setVisibleLogicalRange({
+        from: candles.length - 120,
+        to: candles.length + 6,
+      });
+    }
+  };
+
+  const syncCountdownPosition = () => {
+    const chart = chartRef.current;
+    const series = seriesRef.current;
+    const el = containerRef.current;
+    const closePrice = liveCloseRef.current;
+    if (!chart || !series || !el || closePrice === null) {
+      setAxisPos(null);
+      return;
+    }
+    const y = series.priceToCoordinate(closePrice);
+    if (y === null || !Number.isFinite(y)) {
+      setAxisPos(null);
+      return;
+    }
+    const psWidth = chart.priceScale('right').width();
+    const maxTop = Math.max(4, el.clientHeight - 48);
+    // Position directly beneath the live price label on the right-hand price axis
+    const top = Math.min(maxTop, Math.max(4, y + 9));
+    setAxisPos({ top, width: Math.max(88, psWidth) });
+  };
 
   // Initialize lightweight-charts instance once
   useEffect(() => {
@@ -74,6 +120,7 @@ export function ChartPanel({
       rightPriceScale: {
         borderColor: '#25252d',
         scaleMargins: { top: 0.1, bottom: 0.12 },
+        minimumWidth: 88,
       },
       timeScale: {
         borderColor: '#25252d',
@@ -130,10 +177,15 @@ export function ChartPanel({
         const { width, height } = entry.contentRect;
         if (width > 0 && height > 0) {
           chart.applyOptions({ width, height });
+          syncCountdownPosition();
         }
       }
     });
     observer.observe(el);
+
+    chart.timeScale().subscribeVisibleLogicalRangeChange(() => {
+      syncCountdownPosition();
+    });
 
     chartRef.current = chart;
     seriesRef.current = series;
@@ -182,6 +234,8 @@ export function ChartPanel({
         to: candles.length + 5,
       });
     }
+    liveCloseRef.current = candles[candles.length - 1].close;
+    window.requestAnimationFrame(syncCountdownPosition);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [datasetVersion]);
 
@@ -191,10 +245,25 @@ export function ChartPanel({
     if (!series || !liveCandle) return;
     try {
       series.update(toChartBar(liveCandle));
+      liveCloseRef.current = liveCandle.close;
+      syncCountdownPosition();
     } catch {
       // Ignore rare out-of-order frame during rapid TF switch
     }
   }, [liveCandle]);
+
+  // Live 1-second candle close countdown keyed strictly to selected timeframe
+  useEffect(() => {
+    const tick = () => {
+      const now = Date.now();
+      const closeMs = getCandleCloseMs(now, timeframe);
+      setCountdown(formatCandleCountdown(closeMs - now));
+      syncCountdownPosition();
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [timeframe]);
 
   const displayed = hovered ?? liveCandle ?? candles[candles.length - 1] ?? null;
   const isUp = displayed ? displayed.close >= displayed.open : true;
@@ -227,11 +296,11 @@ export function ChartPanel({
           )}
           <button
             type="button"
-            className="tf-btn"
-            style={{ border: '1px solid #25252d', borderRadius: 4, padding: '2px 8px', fontSize: 11 }}
-            onClick={() => chartRef.current?.timeScale().fitContent()}
+            className="tf-btn auto-btn"
+            onClick={resetChartView}
+            title="Reset zoom and pan to default view with live candle visible"
           >
-            Fit
+            Auto
           </button>
         </div>
       </div>
@@ -276,6 +345,15 @@ export function ChartPanel({
       </div>
 
       <div className="chart-body" ref={containerRef}>
+        {axisPos && candles.length > 0 && !loading && (
+          <div
+            className={`candle-countdown-tag num ${((liveCandle ?? candles[candles.length - 1]).close >= (liveCandle ?? candles[candles.length - 1]).open) ? 'up' : 'down'}`}
+            style={{ top: axisPos.top, width: axisPos.width }}
+            aria-label="Candle close countdown"
+          >
+            {countdown}
+          </div>
+        )}
         {loading && <div className="chart-overlay-msg">Loading Bitunix {timeframe} history…</div>}
         {!loading && error && (
           <div className="chart-overlay-msg" style={{ color: '#f6465d' }}>

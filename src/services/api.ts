@@ -199,6 +199,27 @@ export async function adjustPositionLeverage(
   });
 }
 
+export async function adjustPositionMarginApi(
+  bookId: string,
+  positionId: string,
+  payload: { delta: string; markPrice: string }
+): Promise<{
+  book: BookState;
+  adjustment: {
+    oldMargin: string;
+    newMargin: string;
+    marginDelta: string;
+    oldLiqPrice: string | null;
+    newLiqPrice: string | null;
+  };
+}> {
+  if (IS_STATIC_PAGES) return localDemoApi.adjustPositionMargin(bookId, positionId, payload);
+  return req(`/api/books/${encodeURIComponent(bookId)}/positions/${encodeURIComponent(positionId)}/margin`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function closePositionApi(
   bookId: string,
   positionId: string,

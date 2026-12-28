@@ -7,6 +7,7 @@ import {
   calcIsolatedLiqPrice,
   calcLeverageChangePreview,
   calcMaintenanceMargin,
+  calcMarginAdjustPreview,
   calcNotional,
   calcUnrealizedPnL,
   fmt8,
@@ -196,13 +197,13 @@ function applyPositionEntry(
     qty: Decimal;
     price: Decimal;
     leverage: number;
-    marginToLock: Decimal;
-    instrument: InstrumentConfig;
+    reservedOrderMargin?: Decimal;
     now: number;
     fromOrderId?: string;
   }
-): { book: BookState; position: Position; trade: TradeRecord } {
-  const { symbol, side, mode, qty, price, leverage, marginToLock, instrument, now, fromOrderId } = params;
+): EngineResult<Position> {
+  const { symbol, side, mode, qty, price, leverage, reservedOrderMargin, now, fromOrderId } = params;
+  const available = getAvailableBalance(book);
 
   // Hedge Mode: merge ONLY with identical (symbol, side, mode). Never net opposite sides.
   const existingIdx = book.positions.findIndex(
@@ -212,6 +213,8 @@ function applyPositionEntry(
   let nextPositions: Position[];
   let updatedPos: Position;
   let action: 'open' | 'add';
+  let posMarginDelta: Decimal;
+  let extraFromAvailable: Decimal;
 
   if (existingIdx >= 0) {
     action = 'add';
@@ -223,24 +226,48 @@ function applyPositionEntry(
     const newQty = prevQty.plus(qty);
     const totalNotional = prevQty.times(prevEntry).plus(qty.times(price));
     const newEntry = totalNotional.div(newQty);
-    const newMargin = prevMargin.plus(marginToLock);
-    const effectiveLev = Math.min(
-      instrument.maxLeverage,
-      Math.max(instrument.minLeverage, totalNotional.div(newMargin).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toNumber())
-    );
+
+    // Astra merge rule: merged position takes the NEW order's leverage, and total margin
+    // recomputes as totalNotional / newLeverage with availableBalance absorbing the delta.
+    const newMargin = totalNotional.div(leverage).toDecimalPlaces(8, Decimal.ROUND_UP);
+    posMarginDelta = newMargin.minus(prevMargin);
+    extraFromAvailable = reservedOrderMargin
+      ? posMarginDelta.minus(reservedOrderMargin)
+      : posMarginDelta;
+
+    if (extraFromAvailable.gt(available)) {
+      return {
+        ok: false,
+        code: 'INSUFFICIENT_BALANCE',
+        error: `Merging at ${leverage}x requires ${extraFromAvailable.toFixed(2)} USDT more margin, but only ${available.toFixed(2)} USDT is available.`,
+        book,
+      };
+    }
 
     updatedPos = {
       ...prev,
       qty: fmt8(newQty),
       entryPrice: fmt8(newEntry),
       margin: fmt8(newMargin),
-      leverage: effectiveLev,
+      leverage,
       updatedAt: now,
     };
     nextPositions = [...book.positions];
     nextPositions[existingIdx] = updatedPos;
   } else {
     action = 'open';
+    const marginToLock = reservedOrderMargin ?? calcInitialMargin(qty, price, leverage);
+    extraFromAvailable = reservedOrderMargin ? DEC_ZERO : marginToLock;
+    if (extraFromAvailable.gt(available)) {
+      return {
+        ok: false,
+        code: 'INSUFFICIENT_BALANCE',
+        error: `Requires ${extraFromAvailable.toFixed(2)} USDT margin, but only ${available.toFixed(2)} USDT is available.`,
+        book,
+      };
+    }
+
+    posMarginDelta = marginToLock;
     updatedPos = {
       id: nextId('pos'),
       bookId: book.id,
@@ -268,7 +295,7 @@ function applyPositionEntry(
     price: fmt8(price),
     leverage: updatedPos.leverage,
     realizedPnL: fmt8(DEC_ZERO),
-    marginDelta: fmt8(marginToLock),
+    marginDelta: fmt8(posMarginDelta),
     timestamp: now,
   };
 
@@ -280,23 +307,24 @@ function applyPositionEntry(
     positionId: updatedPos.id,
     orderId: fromOrderId,
     walletDelta: fmt8(DEC_ZERO),
-    // When filling a limit order, margin was already reserved from availableBalance
-    availableDelta: fmt8(fromOrderId ? DEC_ZERO : marginToLock.negated()),
-    marginDelta: fmt8(marginToLock),
+    availableDelta: fmt8(extraFromAvailable.negated()),
+    marginDelta: fmt8(posMarginDelta),
     note: fromOrderId
-      ? `Filled limit ${side.toUpperCase()} ${fmt8(qty)} ${symbol} @ ${fmt8(price)} (${mode})`
+      ? `Filled limit ${side.toUpperCase()} ${fmt8(qty)} ${symbol} @ ${fmt8(price)} (${leverage}x ${mode})`
       : `${action === 'open' ? 'Opened' : 'Added to'} ${side.toUpperCase()} ${fmt8(qty)} ${symbol} @ ${fmt8(price)} (${leverage}x ${mode})`,
     timestamp: now,
   };
 
-  const nextBook: BookState = {
-    ...book,
-    positions: nextPositions,
-    trades: [trade, ...book.trades],
-    ledger: [ledgerEvent, ...book.ledger],
+  return {
+    ok: true,
+    value: updatedPos,
+    book: {
+      ...book,
+      positions: nextPositions,
+      trades: [trade, ...book.trades],
+      ledger: [ledgerEvent, ...book.ledger],
+    },
   };
-
-  return { book: nextBook, position: updatedPos, trade };
 }
 
 export function openMarketOrder(
@@ -320,30 +348,15 @@ export function openMarketOrder(
     return { ok: false, code: 'INVALID_PRICE', error: 'Execution price must be greater than 0.', book };
   }
 
-  const requiredMargin = calcInitialMargin(qty, price, params.leverage);
-  const available = getAvailableBalance(book);
-  if (requiredMargin.gt(available)) {
-    return {
-      ok: false,
-      code: 'INSUFFICIENT_BALANCE',
-      error: `Requires ${requiredMargin.toFixed(2)} USDT margin, but only ${available.toFixed(2)} USDT is available.`,
-      book,
-    };
-  }
-
-  const { book: nextBook, position } = applyPositionEntry(book, {
+  return applyPositionEntry(book, {
     symbol: params.symbol,
     side: params.side,
     mode: params.mode,
     qty,
     price,
     leverage: params.leverage,
-    marginToLock: requiredMargin,
-    instrument,
     now: params.timestamp ?? Date.now(),
   });
-
-  return { ok: true, book: nextBook, value: position };
 }
 
 export function placeLimitOrder(
@@ -453,7 +466,7 @@ export function cancelLimitOrder(
 export function fillLimitOrder(
   book: BookState,
   orderId: string,
-  instrument: InstrumentConfig,
+  _instrument: InstrumentConfig,
   fillPrice?: string | number,
   timestamp = Date.now()
 ): EngineResult<Position> {
@@ -469,20 +482,22 @@ export function fillLimitOrder(
   const qty = toDec(order.qty);
   const reserved = toDec(order.reservedMargin);
 
-  const { book: nextBook, position } = applyPositionEntry(bookWithoutOrder, {
+  const res = applyPositionEntry(bookWithoutOrder, {
     symbol: order.symbol,
     side: order.side,
     mode: order.mode,
     qty,
     price,
     leverage: order.leverage,
-    marginToLock: reserved,
-    instrument,
+    reservedOrderMargin: reserved,
     now: timestamp,
     fromOrderId: order.id,
   });
-
-  return { ok: true, book: nextBook, value: position };
+  // If merging requires more extra margin than available, preserve original book untouched
+  if (!res.ok) {
+    return { ...res, book };
+  }
+  return res;
 }
 
 export function closePosition(
@@ -661,6 +676,82 @@ export function adjustLeverage(
       marginDelta: preview.marginDelta,
       oldMargin: preview.oldMargin,
       newMargin: preview.newMargin,
+      oldLiqPrice: preview.oldLiqPrice,
+      newLiqPrice: preview.newLiqPrice,
+    },
+    book: {
+      ...book,
+      positions: nextPositions,
+      ledger: [ledgerEvent, ...book.ledger],
+    },
+  };
+}
+
+/**
+ * Manually add or reduce margin on an ISOLATED position (Bitunix behavior).
+ * Quantity, entry price, and displayed leverage setting remain unchanged.
+ * Reducing cannot take margin below maintenance margin (or margin+uPnL <= MM).
+ * Rejected for cross positions.
+ */
+export function adjustPositionMargin(
+  book: BookState,
+  positionId: string,
+  deltaUsdt: string | number,
+  markPrice: string | number,
+  timestamp = Date.now()
+): EngineResult<{
+  oldMargin: string;
+  newMargin: string;
+  marginDelta: string;
+  oldLiqPrice: string | null;
+  newLiqPrice: string | null;
+}> {
+  const idx = book.positions.findIndex((p) => p.id === positionId);
+  if (idx < 0) {
+    return { ok: false, code: 'POSITION_NOT_FOUND', error: `Position ${positionId} not found.`, book };
+  }
+  const pos = book.positions[idx];
+  const avail = getAvailableBalance(book);
+  const preview = calcMarginAdjustPreview(pos, deltaUsdt, markPrice, avail);
+  if (!preview.allowed) {
+    return {
+      ok: false,
+      code: preview.rejectCode ?? 'INVALID_AMOUNT',
+      error: preview.rejectReason ?? 'Margin adjustment rejected.',
+      book,
+    };
+  }
+
+  const delta = toDec(preview.marginDelta);
+  const nextPositions = [...book.positions];
+  nextPositions[idx] = {
+    ...pos,
+    margin: preview.newMargin,
+    updatedAt: timestamp,
+  };
+
+  const ledgerEvent: LedgerEvent = {
+    id: nextId('ldg'),
+    bookId: book.id,
+    type: 'margin_adjust',
+    symbol: pos.symbol,
+    positionId: pos.id,
+    walletDelta: fmt8(DEC_ZERO),
+    availableDelta: fmt8(delta.negated()),
+    marginDelta: preview.marginDelta,
+    note:
+      delta.gt(0)
+        ? `Added ${delta.toFixed(2)} USDT margin to isolated ${pos.symbol} ${pos.side.toUpperCase()} (qty & entry unchanged)`
+        : `Reduced ${delta.abs().toFixed(2)} USDT margin from isolated ${pos.symbol} ${pos.side.toUpperCase()} (qty & entry unchanged)`,
+    timestamp,
+  };
+
+  return {
+    ok: true,
+    value: {
+      oldMargin: preview.oldMargin,
+      newMargin: preview.newMargin,
+      marginDelta: preview.marginDelta,
       oldLiqPrice: preview.oldLiqPrice,
       newLiqPrice: preview.newLiqPrice,
     },

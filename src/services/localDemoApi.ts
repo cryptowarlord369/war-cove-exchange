@@ -2,6 +2,7 @@ import { HOUSE_AI_BOOKS } from '../config/books';
 import { ENGINE_PARAMS, INSTRUMENTS, getInstrument, type InstrumentConfig } from '../config/instruments';
 import {
   adjustLeverage,
+  adjustPositionMargin,
   cancelLimitOrder,
   closePosition,
   createBook,
@@ -252,6 +253,21 @@ export const localDemoApi = {
     const inst = getInstrument(pos.symbol);
     if (!inst) throw makeErr('Invalid instrument.');
     const res = adjustLeverage(book, pos.id, payload.newLeverage, payload.markPrice, inst, payload.markPrices);
+    if (!res.ok) throw makeErr(res.error, res.code, res.book);
+    map[bookId] = res.book;
+    saveBooksMap(map);
+    return { book: res.book, adjustment: res.value };
+  },
+
+  async adjustPositionMargin(
+    bookId: string,
+    positionId: string,
+    payload: { delta: string; markPrice: string }
+  ) {
+    const map = loadBooksMap();
+    const book = map[bookId];
+    if (!book) throw makeErr('Book not found.');
+    const res = adjustPositionMargin(book, positionId, payload.delta, payload.markPrice);
     if (!res.ok) throw makeErr(res.error, res.code, res.book);
     map[bookId] = res.book;
     saveBooksMap(map);
