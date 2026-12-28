@@ -4,6 +4,7 @@ import {
   formatCandleCountdown,
   getCandleBucketSec,
   getCandleCloseMs,
+  isMoreThanOneIntervalAfter,
   toHeikinAshi,
   updateLiveHeikinAshi,
   type OhlcCandle,
@@ -117,5 +118,93 @@ describe('Heikin Ashi transform', () => {
     const boundary = Date.UTC(2026, 11, 19, 18, 36, 0);
     expect(getCandleCloseMs(boundary, '3m')).toBe(Date.UTC(2026, 11, 19, 18, 39, 0));
     expect(formatCandleCountdown(getCandleCloseMs(boundary, '3m') - boundary)).toBe('03:00');
+  });
+
+  it('(a) gap guard seeds fresh HA segment when live candle is >1 interval after history', () => {
+    const t0 = Date.UTC(2026, 11, 28, 6, 18, 0) / 1000;
+    const history = toHeikinAshi([
+      // haOpen = 42.54, haClose = (42.50+42.60+42.48+42.58)/4 = 42.54
+      { time: t0, open: 42.5, high: 42.6, low: 42.48, close: 42.58 },
+    ]);
+    expect(history[0].close).toBeCloseTo(42.54, 6);
+
+    // 120 intervals (6 hours) later on 3m
+    const tGap = t0 + 120 * 180;
+    const live = { time: tGap, open: 41.28, high: 41.35, low: 41.22, close: 41.35 };
+    const res = updateLiveHeikinAshi(history, live, '3m');
+
+    expect(res.isNewBucket).toBe(true);
+    expect(res.isGapSeed).toBe(true);
+    expect(res.gapStartedAtSec).toBe(tGap);
+    // Derived ONLY from live candle: haOpen = (41.28 + 41.35)/2 = 41.315, haClose = 41.30
+    expect(res.candle.open).toBeCloseTo((41.28 + 41.35) / 2, 6);
+    expect(res.candle.close).toBeCloseTo(41.3, 6);
+    expect(res.candle.high).toBe(41.35);
+    expect(res.candle.low).toBe(41.22);
+    // Must NOT span the gap back toward 42.54
+    expect(res.candle.high).toBeLessThan(42.0);
+
+    // Second intra-candle tick in the same post-gap bucket must stay isolated from t0
+    const resTick2 = updateLiveHeikinAshi(
+      res.nextHistory,
+      { time: tGap, open: 41.28, high: 41.38, low: 41.2, close: 41.32 },
+      '3m'
+    );
+    expect(resTick2.isNewBucket).toBe(false);
+    expect(resTick2.isGapSeed).toBe(true);
+    expect(resTick2.candle.open).toBeCloseTo((41.28 + 41.32) / 2, 6);
+    expect(resTick2.candle.high).toBe(41.38);
+  });
+
+  it('(b) no-gap candle exactly one interval later chains normally', () => {
+    const t0 = Date.UTC(2026, 11, 28, 6, 18, 0) / 1000;
+    const history = toHeikinAshi([
+      { time: t0, open: 42.0, high: 43.0, low: 41.8, close: 42.8 },
+    ]);
+    const tNext = t0 + 180; // exactly one 3m interval
+    const res = updateLiveHeikinAshi(
+      history,
+      { time: tNext, open: 42.8, high: 43.2, low: 42.6, close: 43.0 },
+      '3m'
+    );
+    expect(res.isNewBucket).toBe(true);
+    expect(res.isGapSeed).toBe(false);
+    expect(res.gapStartedAtSec).toBeNull();
+    expect(res.candle.open).toBeCloseTo((history[0].open + history[0].close) / 2, 6);
+
+    // Calendar-month adjacency check for 1M
+    const nov = Date.UTC(2026, 10, 1) / 1000;
+    const dec = Date.UTC(2026, 11, 1) / 1000;
+    const oct = Date.UTC(2026, 9, 1) / 1000;
+    expect(isMoreThanOneIntervalAfter(nov, dec, '1M')).toBe(false);
+    expect(isMoreThanOneIntervalAfter(oct, dec, '1M')).toBe(true);
+  });
+
+  it('(c) two consecutive post-gap live candles chain to each other within the new segment', () => {
+    const t0 = Date.UTC(2026, 11, 28, 6, 18, 0) / 1000;
+    const history = toHeikinAshi([
+      { time: t0, open: 42.5, high: 42.6, low: 42.48, close: 42.58 },
+    ]);
+
+    const tGap1 = t0 + 150 * 180;
+    const seg1 = updateLiveHeikinAshi(
+      history,
+      { time: tGap1, open: 41.2, high: 41.4, low: 41.1, close: 41.3 },
+      '3m'
+    );
+    expect(seg1.isGapSeed).toBe(true);
+
+    const tGap2 = tGap1 + 180; // consecutive candle inside post-gap segment
+    const seg2 = updateLiveHeikinAshi(
+      seg1.nextHistory,
+      { time: tGap2, open: 41.3, high: 41.5, low: 41.25, close: 41.45 },
+      '3m'
+    );
+    expect(seg2.isNewBucket).toBe(true);
+    expect(seg2.isGapSeed).toBe(false);
+    expect(seg2.gapStartedAtSec).toBeNull();
+    // Chains cleanly from seg1.candle, NOT from t0
+    expect(seg2.candle.open).toBeCloseTo((seg1.candle.open + seg1.candle.close) / 2, 6);
+    expect(seg2.candle.close).toBeCloseTo((41.3 + 41.5 + 41.25 + 41.45) / 4, 6);
   });
 });

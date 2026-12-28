@@ -142,33 +142,95 @@ export function toHeikinAshi(rawCandles: readonly OhlcCandle[]): OhlcCandle[] {
 }
 
 /**
+ * Returns true when `nextBucketSec` is strictly more than ONE timeframe interval after `prevBucketSec`.
+ * Uses exact calendar-month logic for `1M` so 28/29/30/31-day months never trigger false gaps.
+ */
+export function isMoreThanOneIntervalAfter(
+  prevBucketSec: number,
+  nextBucketSec: number,
+  tf: Timeframe
+): boolean {
+  if (nextBucketSec <= prevBucketSec) return false;
+  if (tf === '1M') {
+    const d = new Date(prevBucketSec * 1000);
+    const nextMonthSec = Math.floor(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1) / 1000);
+    return nextBucketSec > nextMonthSec;
+  }
+  const stepSecMap: Record<Exclude<Timeframe, '1M'>, number> = {
+    '1w': 604_800,
+    '1d': 86_400,
+    '6h': 21_600,
+    '1h': 3_600,
+    '3m': 180,
+  };
+  return nextBucketSec - prevBucketSec > stepSecMap[tf];
+}
+
+/**
  * Incrementally apply a live developing raw candle update without mutating prior HA candles.
- * Returns `{ candle, isNewBucket }` so callers can feed `series.update(candle)` directly.
+ * When `tf` is supplied and a gap of >1 interval separates the live candle from history,
+ * seeds a fresh HA segment from the live candle itself instead of chaining across the gap.
  */
 export function updateLiveHeikinAshi(
   haHistory: readonly OhlcCandle[],
-  liveRaw: OhlcCandle
-): { candle: OhlcCandle; isNewBucket: boolean; nextHistory: OhlcCandle[] } {
+  liveRaw: OhlcCandle,
+  tf?: Timeframe
+): {
+  candle: OhlcCandle;
+  isNewBucket: boolean;
+  isGapSeed: boolean;
+  gapStartedAtSec: number | null;
+  nextHistory: OhlcCandle[];
+} {
   if (haHistory.length === 0) {
     const candle = computeNextHa(liveRaw, null);
-    return { candle, isNewBucket: true, nextHistory: [candle] };
+    return {
+      candle,
+      isNewBucket: true,
+      isGapSeed: false,
+      gapStartedAtSec: null,
+      nextHistory: [candle],
+    };
   }
 
   const lastHa = haHistory[haHistory.length - 1];
   if (liveRaw.time === lastHa.time) {
-    // Recompute only the developing candle using the candle immediately BEFORE it
-    const prevHa = haHistory.length >= 2 ? haHistory[haHistory.length - 2] : null;
+    // Recompute only the developing candle using the candle immediately BEFORE it,
+    // UNLESS that prior candle sits across a >1-interval gap (keep segment seed isolated!).
+    const candidatePrev = haHistory.length >= 2 ? haHistory[haHistory.length - 2] : null;
+    const hasGapBefore =
+      candidatePrev !== null && tf !== undefined && isMoreThanOneIntervalAfter(candidatePrev.time, liveRaw.time, tf);
+    const prevHa = hasGapBefore ? null : candidatePrev;
     const candle = computeNextHa(liveRaw, prevHa);
     const nextHistory = haHistory.slice(0, -1);
     nextHistory.push(candle);
-    return { candle, isNewBucket: false, nextHistory };
+    return {
+      candle,
+      isNewBucket: false,
+      isGapSeed: hasGapBefore,
+      gapStartedAtSec: hasGapBefore ? liveRaw.time : null,
+      nextHistory,
+    };
   }
 
   if (liveRaw.time > lastHa.time) {
-    const candle = computeNextHa(liveRaw, lastHa);
-    return { candle, isNewBucket: true, nextHistory: [...haHistory, candle] };
+    const hasGap = tf !== undefined && isMoreThanOneIntervalAfter(lastHa.time, liveRaw.time, tf);
+    const candle = computeNextHa(liveRaw, hasGap ? null : lastHa);
+    return {
+      candle,
+      isNewBucket: true,
+      isGapSeed: hasGap,
+      gapStartedAtSec: hasGap ? liveRaw.time : null,
+      nextHistory: [...haHistory, candle],
+    };
   }
 
   // Stale tick older than latest candle — ignore safely
-  return { candle: lastHa, isNewBucket: false, nextHistory: [...haHistory] };
+  return {
+    candle: lastHa,
+    isNewBucket: false,
+    isGapSeed: false,
+    gapStartedAtSec: null,
+    nextHistory: [...haHistory],
+  };
 }

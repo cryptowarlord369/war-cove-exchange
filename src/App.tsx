@@ -52,6 +52,7 @@ export default function App() {
   const [orderBook, setOrderBook] = useState<OrderBookSnapshot | null>(null);
   const [haCandles, setHaCandles] = useState<OhlcCandle[]>([]);
   const [liveCandle, setLiveCandle] = useState<OhlcCandle | null>(null);
+  const [gapStartSec, setGapStartSec] = useState<number | null>(null);
   const [datasetVersion, setDatasetVersion] = useState(0);
   const [chartLoading, setChartLoading] = useState(true);
   const [chartError, setChartError] = useState<string | null>(null);
@@ -193,8 +194,15 @@ export default function App() {
       onKline: (sym, tf, raw) => {
         if (sym !== symbolRef.current || tf !== tfRef.current) return;
         if (haHistoryRef.current.length === 0) return;
-        const { candle, nextHistory } = updateLiveHeikinAshi(haHistoryRef.current, raw);
+        const { candle, gapStartedAtSec, nextHistory } = updateLiveHeikinAshi(
+          haHistoryRef.current,
+          raw,
+          tf
+        );
         haHistoryRef.current = nextHistory;
+        if (gapStartedAtSec !== null) {
+          setGapStartSec((prev) => prev ?? gapStartedAtSec);
+        }
         setLiveCandle(candle);
       },
     });
@@ -228,6 +236,7 @@ export default function App() {
     setChartLoading(true);
     setChartError(null);
     setLiveCandle(null);
+    setGapStartSec(null);
     haHistoryRef.current = [];
     streamRef.current?.switchSubscription(symbol, timeframe);
 
@@ -519,6 +528,7 @@ export default function App() {
             onTimeframeChange={setTimeframe}
             candles={haCandles}
             liveCandle={liveCandle}
+            gapStartSec={gapStartSec}
             loading={chartLoading}
             error={chartError}
             datasetVersion={datasetVersion}

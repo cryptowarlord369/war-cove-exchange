@@ -25,10 +25,18 @@ interface ChartPanelProps {
   onTimeframeChange: (tf: Timeframe) => void;
   candles: OhlcCandle[];
   liveCandle: OhlcCandle | null;
+  gapStartSec?: number | null;
   loading: boolean;
   error: string | null;
   /** Incremented whenever a fresh symbol/timeframe dataset finishes loading */
   datasetVersion: number;
+}
+
+function formatUtcHm(unixSec: number): string {
+  const d = new Date(unixSec * 1000);
+  const hh = String(d.getUTCHours()).padStart(2, '0');
+  const mm = String(d.getUTCMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
 }
 
 function toChartBar(c: OhlcCandle): CandlestickData<UTCTimestamp> {
@@ -47,6 +55,7 @@ export function ChartPanel({
   onTimeframeChange,
   candles,
   liveCandle,
+  gapStartSec = null,
   loading,
   error,
   datasetVersion,
@@ -289,6 +298,11 @@ export function ChartPanel({
 
         <div className="chart-meta">
           <span className="ha-badge">Heikin Ashi</span>
+          {gapStartSec !== null && (
+            <span className="gap-badge" role="status">
+              History gap — live candles from {formatUtcHm(gapStartSec)} UTC
+            </span>
+          )}
           {candles.length > 0 && (
             <span className="num">
               {candles.length} bars{firstDate ? ` · from ${firstDate}` : ''}
