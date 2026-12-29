@@ -10,6 +10,7 @@ import { OrderPanel } from './components/OrderPanel';
 import { ScoreboardModal } from './components/ScoreboardModal';
 import { TickerBar } from './components/TickerBar';
 import { ENABLED_INSTRUMENTS, PRIMARY_INSTRUMENT, getInstrument } from './config/instruments';
+import { buildPositionPriceLines } from './utils/positionLines';
 import { getBookSummary, getPositionViews } from './engine/engine';
 import { toHeikinAshi, updateLiveHeikinAshi, type OhlcCandle, type Timeframe } from './engine/heikinAshi';
 import type { BookState, MarginMode, MarkPriceMap, OrderType, PositionView, Side } from './engine/types';
@@ -312,6 +313,11 @@ export default function App() {
     [activeBook, markMap]
   );
 
+  const chartPositionLines = useMemo(
+    () => buildPositionPriceLines(positionViews, activeInstrument.symbol, activeInstrument.qtyPrecision),
+    [positionViews, activeInstrument.symbol, activeInstrument.qtyPrecision]
+  );
+
   const levModalPos: PositionView | null = useMemo(
     () => (levModalPosId ? positionViews.find((p) => p.id === levModalPosId) ?? null : null),
     [levModalPosId, positionViews]
@@ -529,6 +535,7 @@ export default function App() {
             candles={haCandles}
             liveCandle={liveCandle}
             gapStartSec={gapStartSec}
+            positionLines={chartPositionLines}
             loading={chartLoading}
             error={chartError}
             datasetVersion={datasetVersion}

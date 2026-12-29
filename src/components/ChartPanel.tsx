@@ -3,9 +3,11 @@ import {
   CandlestickSeries,
   ColorType,
   CrosshairMode,
+  LineStyle,
   createChart,
   type CandlestickData,
   type IChartApi,
+  type IPriceLine,
   type ISeriesApi,
   type UTCTimestamp,
 } from 'lightweight-charts';
@@ -18,6 +20,7 @@ import {
   type Timeframe,
 } from '../engine/heikinAshi';
 import { formatDateUtc, formatPrice } from '../utils/format';
+import type { ChartPriceLineSpec } from '../utils/positionLines';
 
 interface ChartPanelProps {
   instrument: InstrumentConfig;
@@ -26,6 +29,7 @@ interface ChartPanelProps {
   candles: OhlcCandle[];
   liveCandle: OhlcCandle | null;
   gapStartSec?: number | null;
+  positionLines?: readonly ChartPriceLineSpec[];
   loading: boolean;
   error: string | null;
   /** Incremented whenever a fresh symbol/timeframe dataset finishes loading */
@@ -56,6 +60,7 @@ export function ChartPanel({
   candles,
   liveCandle,
   gapStartSec = null,
+  positionLines = [],
   loading,
   error,
   datasetVersion,
@@ -63,6 +68,7 @@ export function ChartPanel({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const seriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
+  const priceLinesRef = useRef<IPriceLine[]>([]);
   const [hovered, setHovered] = useState<OhlcCandle | null>(null);
   const [countdown, setCountdown] = useState<string>(() =>
     formatCandleCountdown(getCandleCloseMs(Date.now(), timeframe) - Date.now())
@@ -201,6 +207,7 @@ export function ChartPanel({
 
     return () => {
       observer.disconnect();
+      priceLinesRef.current = [];
       chart.remove();
       chartRef.current = null;
       seriesRef.current = null;
@@ -260,6 +267,34 @@ export function ChartPanel({
       // Ignore rare out-of-order frame during rapid TF switch
     }
   }, [liveCandle]);
+
+  // Sync horizontal entry & liquidation price lines for active book on selected symbol
+  useEffect(() => {
+    const series = seriesRef.current;
+    if (!series) return;
+
+    // Clear all previous lines to guarantee zero stale lines or duplicates across switches/Auto
+    for (const prevLine of priceLinesRef.current) {
+      try {
+        series.removePriceLine(prevLine);
+      } catch {
+        // ignore if already removed
+      }
+    }
+    priceLinesRef.current = [];
+
+    for (const spec of positionLines) {
+      const created = series.createPriceLine({
+        price: spec.price,
+        color: spec.color,
+        lineWidth: 1,
+        lineStyle: spec.lineStyle === 'dashed' ? LineStyle.Dashed : LineStyle.Solid,
+        axisLabelVisible: true,
+        title: spec.title,
+      });
+      priceLinesRef.current.push(created);
+    }
+  }, [positionLines, datasetVersion]);
 
   // Live 1-second candle close countdown keyed strictly to selected timeframe
   useEffect(() => {
