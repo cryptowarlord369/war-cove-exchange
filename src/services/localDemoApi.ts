@@ -4,12 +4,15 @@ import {
   adjustLeverage,
   adjustPositionMargin,
   cancelLimitOrder,
+  clearPositionTpSl,
   closePosition,
   createBook,
   getBookSummary,
   openMarketOrder,
+  partialClose,
   placeLimitOrder,
   processMarkPrices,
+  setPositionTpSl,
 } from '../engine/engine';
 import type { BookState, MarginMode, MarkPriceMap, OpenOrder, Position, Side } from '../engine/types';
 import type { BookListItem, ScoreboardEntry } from './api';
@@ -274,11 +277,52 @@ export const localDemoApi = {
     return { book: res.book, adjustment: res.value };
   },
 
-  async closePositionApi(bookId: string, positionId: string, payload: { closePrice: string; qty?: string }) {
+  async setPositionTpSl(
+    bookId: string,
+    positionId: string,
+    payload: {
+      takeProfitPrice?: string;
+      stopLossPrice?: string;
+      closePct: number;
+      markPrice: string;
+      markPrices: MarkPriceMap;
+    }
+  ) {
     const map = loadBooksMap();
     const book = map[bookId];
     if (!book) throw makeErr('Book not found.');
-    const res = closePosition(book, positionId, payload.closePrice, payload.qty);
+    const res = setPositionTpSl(book, positionId, payload, payload.markPrice, payload.markPrices);
+    if (!res.ok) throw makeErr(res.error, res.code, res.book);
+    map[bookId] = res.book;
+    saveBooksMap(map);
+    return { book: res.book, tpSl: res.value };
+  },
+
+  async clearPositionTpSl(bookId: string, positionId: string) {
+    const map = loadBooksMap();
+    const book = map[bookId];
+    if (!book) throw makeErr('Book not found.');
+    const res = clearPositionTpSl(book, positionId);
+    if (!res.ok) throw makeErr(res.error, res.code, res.book);
+    map[bookId] = res.book;
+    saveBooksMap(map);
+    return { book: res.book };
+  },
+
+  async closePositionApi(
+    bookId: string,
+    positionId: string,
+    payload: { closePrice: string; qty?: string; pct?: number }
+  ) {
+    const map = loadBooksMap();
+    const book = map[bookId];
+    if (!book) throw makeErr('Book not found.');
+    const pos = book.positions.find((p) => p.id === positionId);
+    const inst = pos ? getInstrument(pos.symbol) : undefined;
+    const res =
+      payload.pct !== undefined && pos && inst
+        ? partialClose(book, pos.id, payload.pct, payload.closePrice, inst)
+        : closePosition(book, positionId, payload.closePrice, payload.qty);
     if (!res.ok) throw makeErr(res.error, res.code, res.book);
     map[bookId] = res.book;
     saveBooksMap(map);
@@ -293,7 +337,8 @@ export const localDemoApi = {
     const changed =
       ticked.filledOrderIds.length > 0 ||
       ticked.liquidatedIsolatedIds.length > 0 ||
-      ticked.liquidatedCrossIds.length > 0;
+      ticked.liquidatedCrossIds.length > 0 ||
+      ticked.triggeredTpSl.length > 0;
     if (changed) {
       map[bookId] = ticked.book;
       saveBooksMap(map);
@@ -304,6 +349,7 @@ export const localDemoApi = {
       filledOrderIds: ticked.filledOrderIds,
       liquidatedIsolatedIds: ticked.liquidatedIsolatedIds,
       liquidatedCrossIds: ticked.liquidatedCrossIds,
+      triggeredTpSl: ticked.triggeredTpSl,
     };
   },
 };

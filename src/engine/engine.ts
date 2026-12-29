@@ -505,8 +505,9 @@ export function closePosition(
   positionId: string,
   closePrice: string | number,
   closeQty?: string | number,
-  timestamp = Date.now()
-): EngineResult<{ realizedPnL: string; closedQty: string; releasedMargin: string }> {
+  timestamp = Date.now(),
+  overrideAction?: 'tp_close' | 'sl_close'
+): EngineResult<{ realizedPnL: string; closedQty: string; releasedMargin: string; isFull: boolean }> {
   const idx = book.positions.findIndex((p) => p.id === positionId);
   if (idx < 0) {
     return { ok: false, code: 'POSITION_NOT_FOUND', error: `Position ${positionId} not found.`, book };
@@ -546,7 +547,16 @@ export function closePosition(
     };
   }
 
-  const action = isFull ? 'close' : 'partial_close';
+  const action = overrideAction ?? (isFull ? 'close' : 'partial_close');
+  const label =
+    overrideAction === 'tp_close'
+      ? 'TP triggered'
+      : overrideAction === 'sl_close'
+        ? 'SL triggered'
+        : isFull
+          ? 'Closed'
+          : 'Partially closed';
+
   const trade: TradeRecord = {
     id: nextId('trd'),
     bookId: book.id,
@@ -571,7 +581,7 @@ export function closePosition(
     walletDelta: fmt8(realized),
     availableDelta: fmt8(releasedMargin.plus(realized)),
     marginDelta: fmt8(releasedMargin.negated()),
-    note: `${isFull ? 'Closed' : 'Partially closed'} ${pos.side.toUpperCase()} ${fmt8(reqQty)} ${pos.symbol} @ ${fmt8(price)} (P&L ${realized.gte(0) ? '+' : ''}${realized.toFixed(2)} USDT)`,
+    note: `${label} ${pos.side.toUpperCase()} ${fmt8(reqQty)} ${pos.symbol} @ ${fmt8(price)} (P&L ${realized.gte(0) ? '+' : ''}${realized.toFixed(2)} USDT)`,
     timestamp,
   };
 
@@ -581,6 +591,7 @@ export function closePosition(
       realizedPnL: fmt8(realized),
       closedQty: fmt8(reqQty),
       releasedMargin: fmt8(releasedMargin),
+      isFull,
     },
     book: {
       ...book,
@@ -591,6 +602,40 @@ export function closePosition(
       ledger: [ledgerEvent, ...book.ledger],
     },
   };
+}
+
+/**
+ * Partial close by percentage (e.g. 25, 50, 75, 100) using exact decimal math.
+ * Realized PnL and isolated margin scale proportionally; entry price never changes.
+ * If the remainder would fall below instrument.minOrderQty, closes the position in full instead.
+ */
+export function partialClose(
+  book: BookState,
+  positionId: string,
+  pct: number,
+  closePrice: string | number,
+  instrument: InstrumentConfig,
+  timestamp = Date.now(),
+  overrideAction?: 'tp_close' | 'sl_close'
+): EngineResult<{ realizedPnL: string; closedQty: string; releasedMargin: string; isFull: boolean }> {
+  const pos = book.positions.find((p) => p.id === positionId);
+  if (!pos) {
+    return { ok: false, code: 'POSITION_NOT_FOUND', error: `Position ${positionId} not found.`, book };
+  }
+  if (!Number.isFinite(pct) || pct <= 0 || pct > 100) {
+    return { ok: false, code: 'INVALID_QTY', error: 'Close percentage must be between 1 and 100.', book };
+  }
+  const posQty = toDec(pos.qty);
+  if (pct >= 100) {
+    return closePosition(book, positionId, closePrice, posQty.toFixed(8), timestamp, overrideAction);
+  }
+  const rawClose = posQty.times(pct).div(100).toDecimalPlaces(8, Decimal.ROUND_DOWN);
+  const remainder = posQty.minus(rawClose);
+  const minQty = toDec(instrument.minOrderQty);
+  if (rawClose.lte(0) || remainder.lt(minQty)) {
+    return closePosition(book, positionId, closePrice, posQty.toFixed(8), timestamp, overrideAction);
+  }
+  return closePosition(book, positionId, closePrice, rawClose.toFixed(8), timestamp, overrideAction);
 }
 
 /**
@@ -763,11 +808,225 @@ export function adjustPositionMargin(
   };
 }
 
+export interface SetTpSlParams {
+  takeProfitPrice?: string | number | null;
+  stopLossPrice?: string | number | null;
+  closePct?: number;
+}
+
+/**
+ * Validate and attach/update Take-Profit and/or Stop-Loss on an open position.
+ * Rules:
+ * - LONG: TP > mark, SL < mark, and SL > liquidation price (if liq exists).
+ * - SHORT: TP < mark, SL > mark, and SL < liquidation price (if liq exists).
+ * - Close % must be an integer 1..100 (default 100).
+ */
+export function setPositionTpSl(
+  book: BookState,
+  positionId: string,
+  params: SetTpSlParams,
+  markPrice: string | number,
+  markPrices: MarkPriceMap = {},
+  timestamp = Date.now()
+): EngineResult<NonNullable<Position['tpSl']>> {
+  const idx = book.positions.findIndex((p) => p.id === positionId);
+  if (idx < 0) {
+    return { ok: false, code: 'POSITION_NOT_FOUND', error: `Position ${positionId} not found.`, book };
+  }
+  const pos = book.positions[idx];
+  const mark = toDec(markPrice);
+  if (!mark.isFinite() || mark.lte(0)) {
+    return { ok: false, code: 'INVALID_PRICE', error: 'Mark price must be greater than 0.', book };
+  }
+
+  const closePct = params.closePct === undefined ? 100 : Math.round(params.closePct);
+  if (!Number.isInteger(closePct) || closePct < 1 || closePct > 100) {
+    return { ok: false, code: 'INVALID_TPSL', error: 'TP/SL close % must be a whole number from 1 to 100.', book };
+  }
+
+  const rawTp = params.takeProfitPrice !== undefined && params.takeProfitPrice !== null && String(params.takeProfitPrice).trim() !== ''
+    ? String(params.takeProfitPrice).trim()
+    : undefined;
+  const rawSl = params.stopLossPrice !== undefined && params.stopLossPrice !== null && String(params.stopLossPrice).trim() !== ''
+    ? String(params.stopLossPrice).trim()
+    : undefined;
+
+  if (!rawTp && !rawSl) {
+    return { ok: false, code: 'INVALID_TPSL', error: 'Enter a Take-Profit price, a Stop-Loss price, or both.', book };
+  }
+
+  const view = getPositionViews(book, { ...markPrices, [pos.symbol]: mark.toString() }).find((p) => p.id === pos.id);
+  const liqDec = view?.liqPrice ? toDec(view.liqPrice) : null;
+
+  let tpFmt: string | undefined;
+  let slFmt: string | undefined;
+
+  if (rawTp !== undefined) {
+    let tp: Decimal;
+    try {
+      tp = toDec(rawTp);
+    } catch {
+      return { ok: false, code: 'INVALID_TPSL', error: 'Take-Profit must be a valid positive price.', book };
+    }
+    if (!tp.isFinite() || tp.lte(0)) {
+      return { ok: false, code: 'INVALID_TPSL', error: 'Take-Profit must be greater than 0.', book };
+    }
+    if (pos.side === 'long' && tp.lte(mark)) {
+      return {
+        ok: false,
+        code: 'INVALID_TPSL',
+        error: `For a LONG position, Take-Profit must be above the current mark price (${mark.toFixed(2)}).`,
+        book,
+      };
+    }
+    if (pos.side === 'short' && tp.gte(mark)) {
+      return {
+        ok: false,
+        code: 'INVALID_TPSL',
+        error: `For a SHORT position, Take-Profit must be below the current mark price (${mark.toFixed(2)}).`,
+        book,
+      };
+    }
+    tpFmt = fmt8(tp);
+  }
+
+  if (rawSl !== undefined) {
+    let sl: Decimal;
+    try {
+      sl = toDec(rawSl);
+    } catch {
+      return { ok: false, code: 'INVALID_TPSL', error: 'Stop-Loss must be a valid positive price.', book };
+    }
+    if (!sl.isFinite() || sl.lte(0)) {
+      return { ok: false, code: 'INVALID_TPSL', error: 'Stop-Loss must be greater than 0.', book };
+    }
+    if (pos.side === 'long') {
+      if (sl.gte(mark)) {
+        return {
+          ok: false,
+          code: 'INVALID_TPSL',
+          error: `For a LONG position, Stop-Loss must be below the current mark price (${mark.toFixed(2)}).`,
+          book,
+        };
+      }
+      if (liqDec && sl.lte(liqDec)) {
+        return {
+          ok: false,
+          code: 'INVALID_TPSL',
+          error: `For a LONG position, Stop-Loss must be above the liquidation price (${liqDec.toFixed(2)}).`,
+          book,
+        };
+      }
+    } else {
+      if (sl.lte(mark)) {
+        return {
+          ok: false,
+          code: 'INVALID_TPSL',
+          error: `For a SHORT position, Stop-Loss must be above the current mark price (${mark.toFixed(2)}).`,
+          book,
+        };
+      }
+      if (liqDec && sl.gte(liqDec)) {
+        return {
+          ok: false,
+          code: 'INVALID_TPSL',
+          error: `For a SHORT position, Stop-Loss must be below the liquidation price (${liqDec.toFixed(2)}).`,
+          book,
+        };
+      }
+    }
+    slFmt = fmt8(sl);
+  }
+
+  const tpSl: NonNullable<Position['tpSl']> = {
+    ...(tpFmt ? { takeProfitPrice: tpFmt } : {}),
+    ...(slFmt ? { stopLossPrice: slFmt } : {}),
+    closePct,
+  };
+
+  const nextPositions = [...book.positions];
+  nextPositions[idx] = { ...pos, tpSl, updatedAt: timestamp };
+
+  const parts: string[] = [];
+  if (tpFmt) parts.push(`TP ${toDec(tpFmt).toFixed(2)}`);
+  if (slFmt) parts.push(`SL ${toDec(slFmt).toFixed(2)}`);
+  const ledgerEvent: LedgerEvent = {
+    id: nextId('ldg'),
+    bookId: book.id,
+    type: 'tpsl_set',
+    symbol: pos.symbol,
+    positionId: pos.id,
+    walletDelta: fmt8(DEC_ZERO),
+    availableDelta: fmt8(DEC_ZERO),
+    marginDelta: fmt8(DEC_ZERO),
+    note: `Set ${parts.join(' / ')} (${closePct}%) on ${pos.symbol} ${pos.side.toUpperCase()} (${pos.mode})`,
+    timestamp,
+  };
+
+  return {
+    ok: true,
+    value: tpSl,
+    book: {
+      ...book,
+      positions: nextPositions,
+      ledger: [ledgerEvent, ...book.ledger],
+    },
+  };
+}
+
+export function clearPositionTpSl(
+  book: BookState,
+  positionId: string,
+  timestamp = Date.now()
+): EngineResult<void> {
+  const idx = book.positions.findIndex((p) => p.id === positionId);
+  if (idx < 0) {
+    return { ok: false, code: 'POSITION_NOT_FOUND', error: `Position ${positionId} not found.`, book };
+  }
+  const pos = book.positions[idx];
+  const { tpSl: _removed, ...rest } = pos;
+  const nextPositions = [...book.positions];
+  nextPositions[idx] = { ...rest, updatedAt: timestamp };
+
+  const ledgerEvent: LedgerEvent = {
+    id: nextId('ldg'),
+    bookId: book.id,
+    type: 'tpsl_cancel',
+    symbol: pos.symbol,
+    positionId: pos.id,
+    walletDelta: fmt8(DEC_ZERO),
+    availableDelta: fmt8(DEC_ZERO),
+    marginDelta: fmt8(DEC_ZERO),
+    note: `Cancelled TP/SL on ${pos.symbol} ${pos.side.toUpperCase()} (${pos.mode})`,
+    timestamp,
+  };
+
+  return {
+    ok: true,
+    value: undefined,
+    book: {
+      ...book,
+      positions: nextPositions,
+      ledger: [ledgerEvent, ...book.ledger],
+    },
+  };
+}
+
+export interface TriggeredTpSlEvent {
+  positionId: string;
+  symbol: string;
+  kind: 'tp' | 'sl';
+  realizedPnL: string;
+  closedQty: string;
+  isFull: boolean;
+}
+
 export interface ProcessMarksResult {
   book: BookState;
   filledOrderIds: string[];
   liquidatedIsolatedIds: string[];
   liquidatedCrossIds: string[];
+  triggeredTpSl: TriggeredTpSlEvent[];
 }
 
 /**
@@ -776,6 +1035,7 @@ export interface ProcessMarksResult {
  *  2) Liquidate any isolated position whose mark crosses its liquidation price (forfeits ONLY its margin).
  *  3) Check cross pool: when total cross equity <= total cross MM, liquidate ALL cross positions together,
  *     clamping total loss to crossWallet so availableBalance never goes negative and isolated positions stay untouched.
+ *  4) Evaluate attached TP/SL triggers on surviving positions (liquidation ALWAYS wins on gap-through!).
  */
 export function processMarkPrices(
   inputBook: BookState,
@@ -787,6 +1047,7 @@ export function processMarkPrices(
   const filledOrderIds: string[] = [];
   const liquidatedIsolatedIds: string[] = [];
   const liquidatedCrossIds: string[] = [];
+  const triggeredTpSl: TriggeredTpSlEvent[] = [];
 
   // 1. Trigger eligible resting limit orders
   for (const order of [...book.openOrders]) {
@@ -938,5 +1199,64 @@ export function processMarkPrices(
     }
   }
 
-  return { book, filledOrderIds, liquidatedIsolatedIds, liquidatedCrossIds };
+  // 4. Evaluate attached TP/SL triggers on surviving positions (liquidation already won if gapped)
+  for (const pos of [...book.positions]) {
+    if (!pos.tpSl) continue;
+    const rawMark = markPrices[pos.symbol];
+    const instrument = instrumentsBySymbol[pos.symbol];
+    if (rawMark === undefined || !instrument) continue;
+    const mark = toDec(rawMark);
+
+    let hitKind: 'tp' | 'sl' | null = null;
+    if (pos.tpSl.takeProfitPrice) {
+      const tp = toDec(pos.tpSl.takeProfitPrice);
+      if (pos.side === 'long' ? mark.gte(tp) : mark.lte(tp)) {
+        hitKind = 'tp';
+      }
+    }
+    if (!hitKind && pos.tpSl.stopLossPrice) {
+      const sl = toDec(pos.tpSl.stopLossPrice);
+      if (pos.side === 'long' ? mark.lte(sl) : mark.gte(sl)) {
+        hitKind = 'sl';
+      }
+    }
+    if (!hitKind) continue;
+
+    const action = hitKind === 'tp' ? 'tp_close' : 'sl_close';
+    const res = partialClose(book, pos.id, pos.tpSl.closePct, mark.toString(), instrument, timestamp, action);
+    if (!res.ok) continue;
+    book = res.book;
+
+    // If partial close left a remainder, remove the triggered leg so it cannot re-fire every tick
+    if (!res.value.isFull) {
+      const remIdx = book.positions.findIndex((p) => p.id === pos.id);
+      if (remIdx >= 0 && book.positions[remIdx].tpSl) {
+        const curTpSl = book.positions[remIdx].tpSl!;
+        const nextTpSl: NonNullable<Position['tpSl']> =
+          hitKind === 'tp'
+            ? { ...(curTpSl.stopLossPrice ? { stopLossPrice: curTpSl.stopLossPrice } : {}), closePct: curTpSl.closePct }
+            : { ...(curTpSl.takeProfitPrice ? { takeProfitPrice: curTpSl.takeProfitPrice } : {}), closePct: curTpSl.closePct };
+        const hasAny = Boolean(nextTpSl.takeProfitPrice || nextTpSl.stopLossPrice);
+        const updatedPositions = [...book.positions];
+        if (hasAny) {
+          updatedPositions[remIdx] = { ...updatedPositions[remIdx], tpSl: nextTpSl };
+        } else {
+          const { tpSl: _drop, ...withoutTpSl } = updatedPositions[remIdx];
+          updatedPositions[remIdx] = withoutTpSl;
+        }
+        book = { ...book, positions: updatedPositions };
+      }
+    }
+
+    triggeredTpSl.push({
+      positionId: pos.id,
+      symbol: pos.symbol,
+      kind: hitKind,
+      realizedPnL: res.value.realizedPnL,
+      closedQty: res.value.closedQty,
+      isFull: res.value.isFull,
+    });
+  }
+
+  return { book, filledOrderIds, liquidatedIsolatedIds, liquidatedCrossIds, triggeredTpSl };
 }

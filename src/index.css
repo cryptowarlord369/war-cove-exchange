@@ -1574,6 +1574,85 @@ body,
   white-space: nowrap;
 }
 
+/* Change Round 3 — Sound toggle, % Close segmented control, TP/SL button */
+.sound-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 5px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.sound-toggle-btn.on {
+  border-color: var(--gold-border);
+  color: var(--gold-bright);
+  background: var(--gold-dim);
+}
+
+.sound-toggle-btn:hover {
+  border-color: var(--gold-bright);
+}
+
+.pct-close-group {
+  display: inline-flex;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  overflow: hidden;
+  vertical-align: middle;
+}
+
+.pct-close-btn {
+  background: var(--bg-elevated);
+  border: none;
+  border-right: 1px solid var(--border);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  padding: 3px 6px;
+  cursor: pointer;
+}
+
+.pct-close-btn:last-child {
+  border-right: none;
+}
+
+.pct-close-btn:hover {
+  background: var(--gold-dim);
+  color: var(--gold-bright);
+}
+
+.tpsl-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.tpsl-btn.active {
+  border-color: var(--gold-border);
+  background: var(--gold-dim);
+}
+
+.tpsl-btn:hover {
+  border-color: var(--gold-bright);
+  color: var(--gold-bright);
+}
+
 @media (max-width: 1120px) {
   .exchange-grid {
     grid-template-columns: 1fr;

@@ -288,7 +288,12 @@ export function ChartPanel({
         price: spec.price,
         color: spec.color,
         lineWidth: 1,
-        lineStyle: spec.lineStyle === 'dashed' ? LineStyle.Dashed : LineStyle.Solid,
+        lineStyle:
+          spec.lineStyle === 'dotted'
+            ? LineStyle.Dotted
+            : spec.lineStyle === 'dashed'
+              ? LineStyle.Dashed
+              : LineStyle.Solid,
         axisLabelVisible: true,
         title: spec.title,
       });

@@ -14,7 +14,9 @@ interface BottomTablesProps {
   positionViews: PositionView[];
   onAdjustLeverageClick: (pos: PositionView) => void;
   onAdjustMarginClick: (pos: PositionView) => void;
-  onClosePosition: (pos: PositionView, fraction?: number) => Promise<void>;
+  onTpSlClick: (pos: PositionView) => void;
+  onPartialClose: (pos: PositionView, pct: number) => Promise<void>;
+  onClosePosition: (pos: PositionView) => Promise<void>;
   onCancelOrder: (orderId: string) => Promise<void>;
 }
 
@@ -36,6 +38,8 @@ export function BottomTables({
   positionViews,
   onAdjustLeverageClick,
   onAdjustMarginClick,
+  onTpSlClick,
+  onPartialClose,
   onClosePosition,
   onCancelOrder,
 }: BottomTablesProps) {
@@ -90,8 +94,9 @@ export function BottomTables({
                   <th>Leverage</th>
                   <th>Margin (USDT)</th>
                   <th>Liq Price</th>
+                  <th>TP / SL</th>
                   <th>uPnL (ROE%)</th>
-                  <th style={{ textAlign: 'right' }}>Action</th>
+                  <th style={{ textAlign: 'right' }}>% Close / Action</th>
                 </tr>
               </thead>
               <tbody>
@@ -138,18 +143,45 @@ export function BottomTables({
                       <td style={{ color: p.liqPrice ? 'var(--gold-bright)' : 'var(--text-muted)' }}>
                         {p.liqPrice ? formatPrice(Number(p.liqPrice), inst.pricePrecision) : '—'}
                       </td>
+                      <td>
+                        <button
+                          type="button"
+                          className={`tpsl-btn num ${p.tpSl ? 'active' : ''}`}
+                          onClick={() => onTpSlClick(p)}
+                          title="Set, edit, or cancel Take-Profit / Stop-Loss"
+                        >
+                          {p.tpSl ? (
+                            <>
+                              <span className="up">
+                                {p.tpSl.takeProfitPrice ? formatPrice(Number(p.tpSl.takeProfitPrice), inst.pricePrecision) : '—'}
+                              </span>
+                              <span style={{ opacity: 0.45 }}> / </span>
+                              <span className="down">
+                                {p.tpSl.stopLossPrice ? formatPrice(Number(p.tpSl.stopLossPrice), inst.pricePrecision) : '—'}
+                              </span>
+                            </>
+                          ) : (
+                            'TP/SL'
+                          )}
+                        </button>
+                      </td>
                       <td className={upnlNum >= 0 ? 'up' : 'down'}>
                         {fmtSigned(p.uPnL)} ({Number(p.roePct) >= 0 ? '+' : ''}{p.roePct}%)
                       </td>
                       <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                        <button
-                          type="button"
-                          className="row-btn"
-                          onClick={() => onClosePosition(p, 0.5)}
-                          title="Close 50% at mark price"
-                        >
-                          50%
-                        </button>
+                        <span className="pct-close-group" role="group" aria-label="% Close">
+                          {[25, 50, 75].map((pct) => (
+                            <button
+                              key={pct}
+                              type="button"
+                              className="pct-close-btn"
+                              onClick={() => onPartialClose(p, pct)}
+                              title={`Close ${pct}% at live mark price`}
+                            >
+                              {pct}
+                            </button>
+                          ))}
+                        </span>
                         <button
                           type="button"
                           className="row-btn close"

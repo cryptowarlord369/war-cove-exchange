@@ -9,8 +9,10 @@ import { OrderBookPanel } from './components/OrderBookPanel';
 import { OrderPanel } from './components/OrderPanel';
 import { ScoreboardModal } from './components/ScoreboardModal';
 import { TickerBar } from './components/TickerBar';
+import { TpSlModal } from './components/TpSlModal';
 import { ENABLED_INSTRUMENTS, PRIMARY_INSTRUMENT, getInstrument } from './config/instruments';
 import { buildPositionPriceLines } from './utils/positionLines';
+import { initSoundUnlock, isSoundEnabled, playTradeSound, setSoundEnabled } from './utils/sounds';
 import { getBookSummary, getPositionViews } from './engine/engine';
 import { toHeikinAshi, updateLiveHeikinAshi, type OhlcCandle, type Timeframe } from './engine/heikinAshi';
 import type { BookState, MarginMode, MarkPriceMap, OrderType, PositionView, Side } from './engine/types';
@@ -18,11 +20,13 @@ import {
   adjustPositionLeverage,
   adjustPositionMarginApi,
   cancelOrder,
+  clearPositionTpSlApi,
   closePositionApi,
   fetchBook,
   fetchSessionBook,
   listBooks,
   logoutPlayer,
+  setPositionTpSlApi,
   submitLimitOrder,
   submitMarketOrder,
   syncMarkPrices,
@@ -69,7 +73,21 @@ export default function App() {
   const [submitting, setSubmitting] = useState(false);
   const [levModalPosId, setLevModalPosId] = useState<string | null>(null);
   const [marginModalPosId, setMarginModalPosId] = useState<string | null>(null);
+  const [tpSlModalPosId, setTpSlModalPosId] = useState<string | null>(null);
+  const [soundEnabled, setSoundEnabledState] = useState<boolean>(() => isSoundEnabled());
   const [toast, setToast] = useState<ToastMsg | null>(null);
+
+  useEffect(() => {
+    initSoundUnlock();
+  }, []);
+
+  const handleToggleSound = useCallback(() => {
+    setSoundEnabledState((prev) => {
+      const next = !prev;
+      setSoundEnabled(next);
+      return next;
+    });
+  }, []);
 
   const streamRef = useRef<BitunixPublicStream | null>(null);
   const haHistoryRef = useRef<OhlcCandle[]>([]);
@@ -277,15 +295,31 @@ export default function App() {
       syncMarkPrices(book.id, marks)
         .then((res) => {
           if (!res.changed) return;
+          // Ignore stale response if user switched books mid-flight
+          if (activeBookRef.current?.id !== book.id) return;
           setActiveBook(res.book);
           if (res.filledOrderIds.length > 0) {
+            playTradeSound('open');
             notify('success', `Filled ${res.filledOrderIds.length} limit order(s) at live market price.`);
+          }
+          if (res.liquidatedIsolatedIds.length > 0 || res.liquidatedCrossIds.length > 0) {
+            playTradeSound('liquidation');
           }
           if (res.liquidatedIsolatedIds.length > 0) {
             notify('warn', `Isolated liquidation triggered (${res.liquidatedIsolatedIds.length} position).`);
           }
           if (res.liquidatedCrossIds.length > 0) {
             notify('warn', `Cross liquidation triggered (${res.liquidatedCrossIds.length} position(s)).`);
+          }
+          if (res.triggeredTpSl && res.triggeredTpSl.length > 0) {
+            for (const ev of res.triggeredTpSl) {
+              const pnl = Number(ev.realizedPnL);
+              playTradeSound(pnl >= 0 ? 'close_profit' : 'close_loss');
+              notify(
+                pnl >= 0 ? 'success' : 'warn',
+                `${ev.kind.toUpperCase()} triggered on ${ev.symbol} (${Number(ev.closedQty).toFixed(3)}) — ${pnl >= 0 ? '+' : ''}${pnl.toFixed(2)} USDT`
+              );
+            }
           }
         })
         .catch(() => {
@@ -328,6 +362,11 @@ export default function App() {
     [marginModalPosId, positionViews]
   );
 
+  const tpSlModalPos: PositionView | null = useMemo(
+    () => (tpSlModalPosId ? positionViews.find((p) => p.id === tpSlModalPosId) ?? null : null),
+    [tpSlModalPosId, positionViews]
+  );
+
   const openPositionsForSymbol = useMemo(
     () =>
       (activeBook?.positions ?? [])
@@ -362,6 +401,7 @@ export default function App() {
           leverage: order.leverage,
         });
         setActiveBook(res.book);
+        playTradeSound('open');
         notify(
           'success',
           `Opened ${order.side.toUpperCase()} ${order.qty} ${activeInstrument.baseAsset} @ ${Number(order.price).toFixed(activeInstrument.pricePrecision)} (${order.leverage}x ${order.mode})`
@@ -439,21 +479,77 @@ export default function App() {
     }
   }
 
-  async function handleClosePosition(pos: PositionView, fraction?: number) {
+  async function handlePartialClose(pos: PositionView, pct: number) {
     if (!activeBook) return;
     const closePrice = String(markMap[pos.symbol] ?? pos.markPrice);
-    const closeQty =
-      fraction !== undefined ? String((Number(pos.qty) * fraction).toFixed(8)) : undefined;
     try {
-      const res = await closePositionApi(activeBook.id, pos.id, { closePrice, qty: closeQty });
+      const res = await closePositionApi(activeBook.id, pos.id, { closePrice, pct });
       setActiveBook(res.book);
       const pnl = Number(res.closed.realizedPnL);
+      playTradeSound(pnl >= 0 ? 'close_profit' : 'close_loss');
+      notify(
+        pnl >= 0 ? 'success' : 'warn',
+        `Closed ${res.closed.isFull ? '100%' : `${pct}%`} (${Number(res.closed.closedQty).toFixed(3)} ${pos.symbol}) @ ${Number(closePrice).toFixed(2)} (Realized ${pnl >= 0 ? '+' : ''}${pnl.toFixed(2)} USDT)`
+      );
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Partial close failed.');
+    }
+  }
+
+  async function handleClosePosition(pos: PositionView) {
+    if (!activeBook) return;
+    const closePrice = String(markMap[pos.symbol] ?? pos.markPrice);
+    try {
+      const res = await closePositionApi(activeBook.id, pos.id, { closePrice });
+      setActiveBook(res.book);
+      const pnl = Number(res.closed.realizedPnL);
+      playTradeSound(pnl >= 0 ? 'close_profit' : 'close_loss');
       notify(
         pnl >= 0 ? 'success' : 'warn',
         `Closed ${Number(res.closed.closedQty).toFixed(3)} ${pos.symbol} @ ${Number(closePrice).toFixed(2)} (Realized ${pnl >= 0 ? '+' : ''}${pnl.toFixed(2)} USDT)`
       );
     } catch (err) {
       notify('error', err instanceof Error ? err.message : 'Close failed.');
+    }
+  }
+
+  async function handleSaveTpSl(payload: {
+    takeProfitPrice?: string;
+    stopLossPrice?: string;
+    closePct: number;
+  }): Promise<string | null> {
+    if (!activeBook || !tpSlModalPos) return 'No active position.';
+    setSubmitting(true);
+    try {
+      const mark = markMap[tpSlModalPos.symbol] ?? tpSlModalPos.markPrice;
+      const res = await setPositionTpSlApi(activeBook.id, tpSlModalPos.id, {
+        ...payload,
+        markPrice: String(mark),
+        markPrices: markMap,
+      });
+      setActiveBook(res.book);
+      setTpSlModalPosId(null);
+      notify('success', `TP/SL saved (${payload.closePct}%) on ${tpSlModalPos.symbol}.`);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : 'TP/SL rejected.';
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleCancelTpSl() {
+    if (!activeBook || !tpSlModalPos) return;
+    setSubmitting(true);
+    try {
+      const res = await clearPositionTpSlApi(activeBook.id, tpSlModalPos.id);
+      setActiveBook(res.book);
+      setTpSlModalPosId(null);
+      notify('success', `TP/SL cancelled on ${tpSlModalPos.symbol}.`);
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Failed to cancel TP/SL.');
+    } finally {
+      setSubmitting(false);
     }
   }
 
@@ -511,6 +607,8 @@ export default function App() {
         onOpenScoreboard={() => setShowScoreboard(true)}
         onOpenAuth={() => setShowAuthModal(true)}
         onLogout={handleLogout}
+        soundEnabled={soundEnabled}
+        onToggleSound={handleToggleSound}
         signedInName={signedInBook?.displayName ?? null}
         books={books}
         activeBookId={activeBookId}
@@ -547,6 +645,8 @@ export default function App() {
             positionViews={positionViews}
             onAdjustLeverageClick={(pos) => setLevModalPosId(pos.id)}
             onAdjustMarginClick={(pos) => setMarginModalPosId(pos.id)}
+            onTpSlClick={(pos) => setTpSlModalPosId(pos.id)}
+            onPartialClose={handlePartialClose}
             onClosePosition={handleClosePosition}
             onCancelOrder={handleCancelOrder}
           />
@@ -595,6 +695,18 @@ export default function App() {
           submitting={submitting}
           onClose={() => setMarginModalPosId(null)}
           onConfirm={handleConfirmMarginAdjust}
+        />
+      )}
+
+      {tpSlModalPos && (
+        <TpSlModal
+          position={tpSlModalPos}
+          instrument={getInstrument(tpSlModalPos.symbol) ?? activeInstrument}
+          markPrice={String(markMap[tpSlModalPos.symbol] ?? tpSlModalPos.markPrice)}
+          submitting={submitting}
+          onClose={() => setTpSlModalPosId(null)}
+          onSave={handleSaveTpSl}
+          onCancelTpSl={handleCancelTpSl}
         />
       )}
 

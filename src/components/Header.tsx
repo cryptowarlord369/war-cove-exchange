@@ -1,4 +1,4 @@
-import { LogOut, Shield, Trophy, User, Wallet } from 'lucide-react';
+import { LogOut, Shield, Trophy, User, Volume2, VolumeX, Wallet } from 'lucide-react';
 import { IS_STATIC_PAGES, type BookListItem } from '../services/api';
 
 interface HeaderProps {
@@ -7,6 +7,8 @@ interface HeaderProps {
   onOpenScoreboard: () => void;
   onOpenAuth: () => void;
   onLogout: () => void;
+  soundEnabled: boolean;
+  onToggleSound: () => void;
   signedInName: string | null;
   books: BookListItem[];
   activeBookId: string;
@@ -35,6 +37,8 @@ export function Header({
   onOpenScoreboard,
   onOpenAuth,
   onLogout,
+  soundEnabled,
+  onToggleSound,
   signedInName,
   books,
   activeBookId,
@@ -115,6 +119,16 @@ export function Header({
             <span>Player Login</span>
           </button>
         )}
+        <button
+          type="button"
+          className={`sound-toggle-btn ${soundEnabled ? 'on' : 'off'}`}
+          onClick={onToggleSound}
+          title={soundEnabled ? 'Trade sounds ON (click to mute)' : 'Trade sounds muted (click to enable)'}
+          aria-label={soundEnabled ? 'Mute trade sounds' : 'Enable trade sounds'}
+          aria-pressed={soundEnabled}
+        >
+          {soundEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
+        </button>
         <div className={`feed-badge ${feedStatus}`}>
           <span className="feed-dot" />
           <span>{STATUS_LABEL[feedStatus]}</span>

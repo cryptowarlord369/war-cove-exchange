@@ -2,6 +2,13 @@ export type Side = 'long' | 'short';
 export type MarginMode = 'isolated' | 'cross';
 export type OrderType = 'market' | 'limit';
 
+export interface PositionTpSl {
+  takeProfitPrice?: string;
+  stopLossPrice?: string;
+  /** Percentage of position to close on trigger (1..100, default 100) */
+  closePct: number;
+}
+
 export interface Position {
   id: string;
   bookId: string;
@@ -19,6 +26,8 @@ export interface Position {
    * Cross: reserved initial margin from availableBalance (USDT, 8dp).
    */
   margin: string;
+  /** Optional attached Take-Profit / Stop-Loss orders */
+  tpSl?: PositionTpSl;
   openedAt: number;
   updatedAt: number;
 }
@@ -42,6 +51,8 @@ export type TradeAction =
   | 'add'
   | 'close'
   | 'partial_close'
+  | 'tp_close'
+  | 'sl_close'
   | 'liquidate_isolated'
   | 'liquidate_cross';
 
@@ -67,6 +78,10 @@ export type LedgerEventType =
   | 'partial_close'
   | 'leverage_adjust'
   | 'margin_adjust'
+  | 'tpsl_set'
+  | 'tpsl_cancel'
+  | 'tp_close'
+  | 'sl_close'
   | 'order_reserve'
   | 'order_cancel'
   | 'order_fill'
@@ -169,6 +184,7 @@ export type EngineErrorCode =
   | 'INVALID_AMOUNT'
   | 'INVALID_MODE'
   | 'INVALID_LEVERAGE'
+  | 'INVALID_TPSL'
   | 'INSUFFICIENT_BALANCE'
   | 'LIQUIDATION_RISK'
   | 'POSITION_NOT_FOUND'

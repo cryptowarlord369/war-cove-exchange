@@ -4,12 +4,15 @@ import {
   adjustLeverage,
   adjustPositionMargin,
   cancelLimitOrder,
+  clearPositionTpSl,
   closePosition,
   createBook,
   getBookSummary,
   openMarketOrder,
+  partialClose,
   placeLimitOrder,
   processMarkPrices,
+  setPositionTpSl,
 } from '../src/engine/engine';
 import type { BookState, MarginMode, MarkPriceMap, Side } from '../src/engine/types';
 import { createSessionToken, extractBearerToken, hashPin, verifyPin } from './auth';
@@ -340,6 +343,54 @@ export function createApiApp(db: ExchangeDb): express.Express {
     res.json({ ok: true, book: result.book, adjustment: result.value });
   });
 
+  app.post('/api/books/:id/positions/:positionId/tpsl', (req, res) => {
+    const book = db.getBook(req.params.id);
+    if (!book) {
+      res.status(404).json({ ok: false, error: 'Book not found.' });
+      return;
+    }
+    if (!requireHumanAuth(req, res, db, book)) return;
+
+    const { takeProfitPrice, stopLossPrice, closePct, markPrice, markPrices } = req.body ?? {};
+    const marks: MarkPriceMap = markPrices && typeof markPrices === 'object' ? markPrices : {};
+    const pos = book.positions.find((p) => p.id === req.params.positionId);
+    if (!pos) {
+      res.status(404).json({ ok: false, code: 'POSITION_NOT_FOUND', error: 'Position not found.' });
+      return;
+    }
+    const effectiveMark = markPrice ?? marks[pos.symbol] ?? pos.entryPrice;
+    const result = setPositionTpSl(
+      book,
+      pos.id,
+      { takeProfitPrice, stopLossPrice, closePct },
+      effectiveMark,
+      marks
+    );
+    if (!result.ok) {
+      res.status(400).json({ ok: false, code: result.code, error: result.error, book: result.book });
+      return;
+    }
+    db.saveBook(result.book);
+    res.json({ ok: true, book: result.book, tpSl: result.value });
+  });
+
+  app.delete('/api/books/:id/positions/:positionId/tpsl', (req, res) => {
+    const book = db.getBook(req.params.id);
+    if (!book) {
+      res.status(404).json({ ok: false, error: 'Book not found.' });
+      return;
+    }
+    if (!requireHumanAuth(req, res, db, book)) return;
+
+    const result = clearPositionTpSl(book, req.params.positionId);
+    if (!result.ok) {
+      res.status(404).json({ ok: false, code: result.code, error: result.error, book: result.book });
+      return;
+    }
+    db.saveBook(result.book);
+    res.json({ ok: true, book: result.book });
+  });
+
   app.post('/api/books/:id/positions/:positionId/close', (req, res) => {
     const book = db.getBook(req.params.id);
     if (!book) {
@@ -348,8 +399,13 @@ export function createApiApp(db: ExchangeDb): express.Express {
     }
     if (!requireHumanAuth(req, res, db, book)) return;
 
-    const { closePrice, qty } = req.body ?? {};
-    const result = closePosition(book, req.params.positionId, closePrice, qty);
+    const { closePrice, qty, pct } = req.body ?? {};
+    const pos = book.positions.find((p) => p.id === req.params.positionId);
+    const inst = pos ? getInstrument(pos.symbol) : undefined;
+    const result =
+      pct !== undefined && pos && inst
+        ? partialClose(book, pos.id, Number(pct), closePrice, inst)
+        : closePosition(book, req.params.positionId, closePrice, qty);
     if (!result.ok) {
       res.status(400).json({ ok: false, code: result.code, error: result.error, book: result.book });
       return;
@@ -369,7 +425,8 @@ export function createApiApp(db: ExchangeDb): express.Express {
     const changed =
       ticked.filledOrderIds.length > 0 ||
       ticked.liquidatedIsolatedIds.length > 0 ||
-      ticked.liquidatedCrossIds.length > 0;
+      ticked.liquidatedCrossIds.length > 0 ||
+      ticked.triggeredTpSl.length > 0;
     if (changed) {
       db.saveBook(ticked.book);
     }
@@ -380,6 +437,7 @@ export function createApiApp(db: ExchangeDb): express.Express {
       filledOrderIds: ticked.filledOrderIds,
       liquidatedIsolatedIds: ticked.liquidatedIsolatedIds,
       liquidatedCrossIds: ticked.liquidatedCrossIds,
+      triggeredTpSl: ticked.triggeredTpSl,
     });
   });
 

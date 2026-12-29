@@ -96,4 +96,34 @@ describe('buildPositionPriceLines', () => {
       'cross-short:liq',
     ]);
   });
+
+  it('emits dotted TP and SL lines in the position side color when attached', () => {
+    const pos = makePos({
+      id: 'with-tpsl',
+      side: 'long',
+      tpSl: { takeProfitPrice: '45.00000000', stopLossPrice: '38.00000000', closePct: 100 },
+    });
+    const lines = buildPositionPriceLines([pos], 'LTCUSDT', 3);
+    expect(lines).toHaveLength(4);
+    expect(lines[2]).toEqual({
+      id: 'with-tpsl:tp',
+      positionId: 'with-tpsl',
+      kind: 'tp',
+      side: 'long',
+      price: 45,
+      color: '#0ecb81',
+      lineStyle: 'dotted',
+      title: 'TP',
+    });
+    expect(lines[3]).toEqual({
+      id: 'with-tpsl:sl',
+      positionId: 'with-tpsl',
+      kind: 'sl',
+      side: 'long',
+      price: 38,
+      color: '#0ecb81',
+      lineStyle: 'dotted',
+      title: 'SL',
+    });
+  });
 });

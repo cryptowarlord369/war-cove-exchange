@@ -1,4 +1,5 @@
-import type { BookState, BookSummary, MarginMode, MarkPriceMap, OpenOrder, Position, Side } from '../engine/types';
+import type { TriggeredTpSlEvent } from '../engine/engine';
+import type { BookState, BookSummary, MarginMode, MarkPriceMap, OpenOrder, Position, PositionTpSl, Side } from '../engine/types';
 import { localDemoApi } from './localDemoApi';
 
 export const IS_STATIC_PAGES = import.meta.env.VITE_STATIC_PAGES === 'true';
@@ -220,13 +221,41 @@ export async function adjustPositionMarginApi(
   });
 }
 
+export async function setPositionTpSlApi(
+  bookId: string,
+  positionId: string,
+  payload: {
+    takeProfitPrice?: string;
+    stopLossPrice?: string;
+    closePct: number;
+    markPrice: string;
+    markPrices: MarkPriceMap;
+  }
+): Promise<{ book: BookState; tpSl: PositionTpSl }> {
+  if (IS_STATIC_PAGES) return localDemoApi.setPositionTpSl(bookId, positionId, payload);
+  return req(`/api/books/${encodeURIComponent(bookId)}/positions/${encodeURIComponent(positionId)}/tpsl`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function clearPositionTpSlApi(
+  bookId: string,
+  positionId: string
+): Promise<{ book: BookState }> {
+  if (IS_STATIC_PAGES) return localDemoApi.clearPositionTpSl(bookId, positionId);
+  return req(`/api/books/${encodeURIComponent(bookId)}/positions/${encodeURIComponent(positionId)}/tpsl`, {
+    method: 'DELETE',
+  });
+}
+
 export async function closePositionApi(
   bookId: string,
   positionId: string,
-  payload: { closePrice: string; qty?: string }
+  payload: { closePrice: string; qty?: string; pct?: number }
 ): Promise<{
   book: BookState;
-  closed: { realizedPnL: string; closedQty: string; releasedMargin: string };
+  closed: { realizedPnL: string; closedQty: string; releasedMargin: string; isFull?: boolean };
 }> {
   if (IS_STATIC_PAGES) return localDemoApi.closePositionApi(bookId, positionId, payload);
   return req(`/api/books/${encodeURIComponent(bookId)}/positions/${encodeURIComponent(positionId)}/close`, {
@@ -244,6 +273,7 @@ export async function syncMarkPrices(
   filledOrderIds: string[];
   liquidatedIsolatedIds: string[];
   liquidatedCrossIds: string[];
+  triggeredTpSl: TriggeredTpSlEvent[];
 }> {
   if (IS_STATIC_PAGES) return localDemoApi.syncMarkPrices(bookId, markPrices);
   return req(`/api/books/${encodeURIComponent(bookId)}/marks`, {
